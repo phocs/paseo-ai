@@ -65,6 +65,14 @@ docs/            design notes, API surface, scheduler README
 
 Env files, `state/` and anything secret are git-ignored.
 
+The public repo is <https://github.com/phocs/paseo-ai>. Auto-push of every `main` commit is an
+**optional local setup** (a `.git/hooks/post-commit` hook, not committed). When the current branch is
+`main`, the hook runs a non-force `git push origin HEAD:main` over HTTPS, authenticating with a
+one-shot credential helper and the `PASEO_AI_DEPLOY_KEY` environment variable. The hook never prints
+or stores that value, and `origin` must stay a clean URL (`https://github.com/phocs/paseo-ai.git`)
+with no credentials in it. If the variable is unset or the push fails, the hook warns on stderr,
+appends a redacted line to `.git/auto-push.log`, and exits 0 so the commit is not blocked.
+
 ## Tests
 
 ```bash
@@ -83,4 +91,4 @@ Integration tests only ever talk to a throwaway `@getpaseo/server` started on `1
   (see `docs/scheduler.md`).
 - Client library: scaffolding (config, errors, timeouts) — session, read API and event subscriptions in
   progress.
-- Not connected to any real server. No remote configured yet (deploy key pending).
+- Public repo: https://github.com/phocs/paseo-ai (`main`). Optional local post-commit hook can auto-push `main` over HTTPS (see Configuration).
