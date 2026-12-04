@@ -2,6 +2,9 @@
  * Append-only durable event queue (JSONL) plus a drain cursor.
  * The socket reader must never write here directly: a single consumer pulls
  * from the in-memory EventQueue and calls append() one event at a time.
+ *
+ * When a ready event is appended, ready.signal is touched so waiters using
+ * fs.watch wake immediately (no poll interval).
  */
 import { existsSync, mkdirSync, openSync, readFileSync, writeSync, fsyncSync, closeSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -111,10 +114,15 @@ export class DurableQueue {
   private records: QueuedEvent[] = [];
   private seen = new Set<string>();
 
+  readonly signalPath: string;
+  private readonly dir: string;
+
   constructor(dir: string) {
     mkdirSync(dir, { recursive: true });
+    this.dir = dir;
     this.eventsPath = join(dir, "events.jsonl");
     this.cursorPath = join(dir, "drain-cursor.json");
+    this.signalPath = join(dir, "ready.signal");
     this.reload();
   }
 
@@ -162,7 +170,15 @@ export class DurableQueue {
     this.seen.add(key);
     this.records.push(rec);
     this.writeLine(JSON.stringify(rec) + "\n");
+    // Event-driven wake for waiters: touch after the JSONL line is durable.
+    if (rec.ready) this.signalReady(rec);
     return { record: rec, duplicate: false };
+  }
+
+  /** Touch ready.signal so fs.watch waiters wake without polling. */
+  private signalReady(rec: QueuedEvent): void {
+    mkdirSync(this.dir, { recursive: true });
+    writeFileSync(this.signalPath, JSON.stringify({ id: rec.id, at: rec.receivedAt, chatId: rec.chatId }) + "\n");
   }
 
   private writeLine(line: string): void {

@@ -8,7 +8,7 @@
  *
  * NEVER opened with allowWrites; this file must not call sendMessage or any write method.
  */
-import { appendFileSync, existsSync, mkdirSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { configFromEnv } from "../src/client/config.ts";
 import { foreignLivePid, writePid } from "../src/client/pidlock.ts";
