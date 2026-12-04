@@ -5,3 +5,7 @@ export * from "./diagnose.ts";
 export * from "./events.ts";
 export * from "./session.ts";
 export { LeaseBook, LeaseError, OWNER, type Lease } from "../core/leases.ts";
+export * from "./watchdog.ts";
+export * from "./summary.ts";
+export * from "./queue.ts";
+export * from "./wait.ts";

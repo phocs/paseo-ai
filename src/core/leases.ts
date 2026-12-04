@@ -209,7 +209,13 @@ const EMPTY_LEASE_FIELDS = {
 export function isActionable(lease: Lease | undefined, item: { epoch?: string; seq?: number; timestamp?: string }): boolean {
   if (!lease || lease.borrowedBy !== BORROWER || !lease.activatedAt) return false;
   const c = lease.activationCursor;
-  if (c && typeof item.seq === "number" && (item.epoch === undefined || c.epoch === "" || item.epoch === c.epoch)) return item.seq > c.seq;
+  if (c && typeof item.seq === "number") {
+    // Treat a missing epoch on either side as the same epoch so stream items aren't
+    // wrongly marked non-actionable when the activation cursor carried an epoch and the live event didn't (or vice versa).
+    const sameEpoch = !c.epoch || !item.epoch || item.epoch === c.epoch;
+    if (sameEpoch) return item.seq > c.seq;
+    return true; // a new epoch is a history replacement after the activation point
+  }
   if (item.timestamp) return item.timestamp > lease.activatedAt;
   return true;
 }

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isBorrowed, relationOf } from "../../src/scheduler/addressing.ts";
-import { BORROWER, LeaseBook, LeaseError } from "../../src/scheduler/leases.ts";
+import { BORROWER, LeaseBook, LeaseError, isActionable } from "../../src/scheduler/leases.ts";
 import { migrateFromScheduler } from "../../src/scheduler/migrate.ts";
 import { Registry } from "../../src/scheduler/registry.ts";
 import { classifyRows, formatTable } from "../../src/scheduler/session.ts";
@@ -87,4 +87,18 @@ test("migrateFromScheduler: all chats user's, listed ones get a released histori
   assert.deepEqual([a.owner, a.borrowedBy, a.borrowedAt, a.releasedAt], ["user", null, "BA", "RA"]);
   assert.deepEqual([o.owner, o.borrowedBy, o.borrowedAt, o.releasedAt], ["user", null, null, null]);
   assert.equal(r.leases.borrowedIds().size, 0);
+});
+
+test("isActionable: stream item with a missing epoch still counts as after the activation cursor", () => {
+  const lease = {
+    chatId: "c", owner: "user", borrowedBy: "paseo-agent", borrowedAt: "2026-01-01T00:00:00.000Z",
+    releasedAt: null, reason: "t", task: null, releaseCause: null, contextWindow: 20,
+    contextCursor: { epoch: "e", seq: 10 }, activatedAt: "2026-01-01T00:00:01.000Z",
+    activationCursor: { epoch: "e", seq: 10 }, activationReason: "from now",
+    autoActivate: { onMention: false, onOwnPromptFinish: false },
+  };
+  assert.equal(isActionable(lease as any, { epoch: "e", seq: 10 }), false);
+  assert.equal(isActionable(lease as any, { epoch: "e", seq: 11 }), true);
+  assert.equal(isActionable(lease as any, { epoch: "", seq: 11 }), true, "live events with a blank epoch stay actionable");
+  assert.equal(isActionable(lease as any, { seq: 11 }), true);
 });

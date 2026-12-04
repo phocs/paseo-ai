@@ -37,6 +37,23 @@ reimplementing the wire protocol.
   s.subscribe(chatId, (e) => { if (e.actionable) handle(e); });
   ```
 
+- **Watchdog (zero-downtime monitoring).** `SessionWatchdog` keeps a wanted session alive: if the
+  WebSocket drops, or no event and no successful ping/RPC heartbeat arrives for 30s (idle chats emit
+  no events, so liveness is a ping, not traffic), it tears the client down and reconnects with
+  exponential backoff and jitter (cap 60s, 15s per-attempt timeout, unlimited retries while wanted).
+  It adopts existing leases (activation is preserved), re-subscribes from the last cursor, and never
+  treats prior history as actionable. Repeated non-network failures (the same exception three times)
+  are logged as a `fault` with stack and retried with a fresh client. Structured JSON lines go to
+  `~/.local/state/paseo-ai/watchdog.log` (or `PASEO_WATCHDOG_LOG`); secrets are never logged.
+  A read-only monitor lives at `bin/monitor.ts` / `scripts/supervise.sh` (restart on crash; never
+  writes to a chat). The socket reader only enqueues (bounded, non-blocking); a consumer writes the
+  inbox. Actionable events are also written as one compact JSON line each to
+  `inbox.summary.jsonl` (agent, kind, first sentence ≤140 characters, cursor) so a consumer can scan
+  quickly and open the full inbox entry on demand. `paseo-ai wait --agent <id> --timeout <s>` blocks
+  on the inbox with `fs.watch` (not a poll) until the next actionable event after the consumer cursor,
+  prints compact JSON (agentId, kind, time, first 300 characters), and exits 0 — or 2 on timeout — so
+  a parent agent is woken by the process finishing, typically in under 2s.
+
   Lease fields: `borrowedAt`, `contextWindow`, `contextCursor`, `activatedAt`, `activationCursor`,
   `activationReason`, `autoActivate`, `reason`, `task`, `releasedAt`.
 - **Read-only by default.** Write-capable methods exist but refuse unless the session was opened with
@@ -49,6 +66,8 @@ reimplementing the wire protocol.
 ```
 src/client/      agent-facing client library (session, config, errors, timeouts, events, guards)
 src/scheduler/   imported paseo-scheduler phase 1: discovery, registry, addressing, poller, router
+bin/paseo-ai.ts     CLI (`wait --agent <id> --timeout <s>`)
+bin/monitor.ts     read-only watchdog monitor (inbox + inbox.summary.jsonl)
 bin/scheduler.ts scheduler CLI (session open|close|status, chats, lease borrow|release|list, migrate, inbox)
 scripts/         scheduler supervisor
 test/client/     client unit + integration tests

@@ -69,6 +69,30 @@ export function eventsFromTimelinePage(chatId: string, page: any): { events: Cha
     if (!Number.isFinite(seq)) continue;
     events.push({ kind: "timeline", chatId, seq, epoch, itemType: String(e?.item?.type ?? "unknown"), item: e?.item, turnId: e?.turnId, timestamp: e?.timestamp, replayed: true });
   }
-  const endCursor = page?.endCursor ? { epoch: String(page.endCursor.epoch), seq: Number(page.endCursor.seq) } : null;
+  let endCursor = page?.endCursor ? { epoch: String(page.endCursor.epoch), seq: Number(page.endCursor.seq) } : null;
+  if (!endCursor && events.length) {
+    const last = events[events.length - 1];
+    if (last.kind === "timeline") endCursor = { epoch: last.epoch, seq: last.seq };
+  }
   return { events, endCursor, reset: page?.reset === true || page?.staleCursor === true };
+}
+
+/** A resume cursor from a timeline page; never null (seq 0 if the chat is empty). */
+export function cursorFromPage(page: { events: ChatEvent[]; endCursor: Cursor | null }, fallbackEpoch = ""): Cursor {
+  if (page.endCursor && Number.isFinite(page.endCursor.seq)) return page.endCursor;
+  for (let i = page.events.length - 1; i >= 0; i--) {
+    const e = page.events[i];
+    if (e.kind === "timeline") return { epoch: e.epoch, seq: e.seq };
+  }
+  return { epoch: fallbackEpoch, seq: 0 };
+}
+
+/** Timeline events strictly after `prev` (same epoch: seq >; new/missing epoch: keep). Non-timeline events pass through. */
+export function eventsAfterCursor(events: ChatEvent[], prev: Cursor | null | undefined): ChatEvent[] {
+  if (!prev) return events;
+  return events.filter((e) => {
+    if (e.kind !== "timeline") return true;
+    const sameEpoch = !prev.epoch || !e.epoch || e.epoch === prev.epoch;
+    return sameEpoch ? e.seq > prev.seq : true;
+  });
 }

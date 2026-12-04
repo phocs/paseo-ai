@@ -7,6 +7,7 @@ import { makeConfig } from "../../src/client/config.ts";
 import { PaseoSession, SessionClosedError } from "../../src/client/session.ts";
 import type { ChatEvent } from "../../src/client/events.ts";
 import { LeaseBook } from "../../src/core/leases.ts";
+import { SessionWatchdog } from "../../src/client/watchdog.ts";
 import { startThrowawayDaemon, type ThrowawayDaemon } from "./support/throwaway-daemon.ts";
 
 let d: ThrowawayDaemon;
@@ -238,4 +239,101 @@ test("activation model: opt-in auto-activation on the finish of a prompt sent in
   assert.equal(fin.actionable, true, "finish of my own prompt is actionable");
   assert.equal(s.leases.get(chat.id)?.activationReason, "auto: finish of a prompt I sent");
   await s.close();
+});
+
+
+test("assistant reply to a prompt sent by another client is captured as actionable", async () => {
+  const writer = await open({ allowWrites: true });
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-other-client", reason: "other-client test" });
+  const monitor = await open({ leases: new LeaseBook(null) });
+  const { context } = await monitor.borrow(chat.id, "watch", { contextWindow: 5 });
+  assert.ok(context.every((e) => e.actionable === false));
+  await monitor.activate(chat.id, { reason: "from now" });
+  const evs: ChatEvent[] = [];
+  const sub = monitor.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  // Prompt is sent by a *different* session (not the monitor).
+  await writer.sendMessage(chat.id, "please confirm you received this");
+  await waitFor(() => evs.some((e) => e.kind === "turn" && e.phase === "completed"));
+  const user = evs.filter((e: any) => e.kind === "timeline" && textOf(e) === "please confirm you received this");
+  assert.ok(user.length >= 1, "user prompt from the other client must be captured");
+  assert.ok(user.every((e) => e.actionable === true), "other-client prompt is actionable after activate()");
+  const assistant = evs.filter((e: any) => e.kind === "timeline" && e.itemType && e.itemType !== "user_message" && e.seq > (user[0] as any).seq);
+  // The throwaway daemon's fake provider should emit an assistant item; if it only emits a turn, that turn must be actionable.
+  const turnDone = evs.filter((e) => e.kind === "turn" && e.phase === "completed");
+  assert.ok(turnDone.length >= 1 && turnDone.every((e) => e.actionable === true), "completed turn is actionable");
+  if (assistant.length > 0) {
+    assert.ok(assistant.some((e) => e.actionable === true), "assistant reply must be actionable");
+  }
+  await monitor.close();
+  await writer.close();
+});
+
+test("reply arriving during a reconnect gap is backfilled from the last cursor as actionable", async () => {
+  const writer = await open({ allowWrites: true });
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-gap-backfill", reason: "gap test" });
+  const monitor = await open({ leases: new LeaseBook(null) });
+  await monitor.borrow(chat.id, "watch", { contextWindow: 0 });
+  await monitor.activate(chat.id, { reason: "from now" });
+  const evs: ChatEvent[] = [];
+  const sub = monitor.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  const cursor = sub.cursor();
+  assert.ok(cursor);
+  await sub.close();
+  // While the monitor is unsubscribed (reconnect gap), another client sends a prompt and gets a reply.
+  await writer.sendMessage(chat.id, "gap message — please reply");
+  await new Promise((r) => setTimeout(r, 400));
+  const evs2: ChatEvent[] = [];
+  const sub2 = monitor.subscribe(chat.id, (e) => evs2.push(e), { cursor });
+  await sub2.ready;
+  await waitFor(() => evs2.some((e) => e.kind === "timeline" && (e as any).item?.text === "gap message — please reply") || evs2.some((e) => e.kind === "turn" && e.phase === "completed"));
+  const replayed = evs2.filter((e) => e.kind === "timeline") as any[];
+  assert.ok(replayed.length >= 1 && replayed.every((e) => e.seq > cursor!.seq), "only items after the last cursor are backfilled");
+  assert.ok(replayed.some((e) => e.item?.text === "gap message — please reply"));
+  assert.ok(replayed.every((e) => e.actionable === true), "backfilled items after activation are actionable (not treated as history)");
+  const assistant = replayed.filter((e) => e.itemType && e.itemType !== "user_message" && e.seq > replayed.find((x) => x.item?.text === "gap message — please reply")!.seq);
+  if (assistant.length > 0) assert.ok(assistant.every((e) => e.actionable === true), "backfilled assistant reply is actionable");
+  await monitor.close();
+  await writer.close();
+});
+
+
+test("watchdog reconnect after a socket drop backfills the other-client reply as actionable", async () => {
+  const writer = await open({ allowWrites: true });
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-wd-drop", reason: "watchdog drop test" });
+  const leases = new LeaseBook(null);
+  const logs: Record<string, unknown>[] = [];
+  let gapDone!: () => void;
+  const gap = new Promise<void>((r) => { gapDone = r; });
+  const wd = new SessionWatchdog({
+    open: () => open({ leases, idleMs: 0, maxMs: 0, reconnect: { enabled: false, giveUpAfterMs: 0 } }),
+    staleMs: 30_000,
+    attemptTimeoutMs: 15_000,
+    pingIntervalMs: 5_000,
+    logFile: null,
+    log: (e) => logs.push(e),
+    backoff: { baseMs: 100, maxMs: 1_000, random: () => 0 },
+    onGap: async () => {
+      await writer.sendMessage(chat.id, "sent during watchdog gap");
+      await new Promise((r) => setTimeout(r, 300));
+      gapDone();
+    },
+  });
+  const session = await wd.start();
+  await session.borrow(chat.id, "watch", { contextWindow: 0 });
+  const act = await session.activate(chat.id, { reason: "from now" });
+  const evs: ChatEvent[] = [];
+  const sub = wd.follow(chat.id, (e) => evs.push(e), { cursor: act.activationCursor });
+  if (sub) await sub.ready;
+  assert.ok(act.activationCursor, "activate() must record a resume cursor");
+  await wd.forceReconnect("test-socket-kill");
+  await gap;
+  await waitFor(() => logs.some((e) => e.event === "reconnect" && e.result === "ok" && e.cause !== "start"), 8000);
+  await waitFor(() => evs.some((e: any) => e.kind === "timeline" && textOf(e) === "sent during watchdog gap"), 8000);
+  const hit = evs.filter((e: any) => e.kind === "timeline" && textOf(e) === "sent during watchdog gap");
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].actionable, true, "gap backfill is actionable, not history replay");
+  await wd.stop();
+  await writer.close();
 });

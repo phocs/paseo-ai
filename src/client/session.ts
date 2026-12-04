@@ -4,7 +4,7 @@ import { BORROWER, isActionable, LeaseBook, LeaseError, type Lease } from "../co
 import { configFromEnv, type ConnectionConfig } from "./config.ts";
 import { diagnose, type DiagnoseReport } from "./diagnose.ts";
 import { PaseoStageError, toStageError, type Stage } from "./errors.ts";
-import { eventsFromTimelinePage, normalizeStreamEvent, type ChatEvent, type Cursor } from "./events.ts";
+import { cursorFromPage, eventsAfterCursor, eventsFromTimelinePage, normalizeStreamEvent, type ChatEvent, type Cursor } from "./events.ts";
 import { DEFAULT_TIMEOUTS, withTimeout, type Timeouts } from "./timeouts.ts";
 
 export type CloseReason = "closed" | "idle" | "max-window" | "connection-lost" | "error";
@@ -20,7 +20,7 @@ export interface SessionOptions {
   /** Hard cap on the session window (default 30 min, 0 = off). */
   maxMs?: number;
   timeouts?: Partial<Timeouts>;
-  reconnect?: { baseDelayMs?: number; maxDelayMs?: number; giveUpAfterMs?: number };
+  reconnect?: { enabled?: boolean; baseDelayMs?: number; maxDelayMs?: number; giveUpAfterMs?: number };
   /** Lease book. Default: in-memory (session-scoped). Pass a file-backed one to share with the scheduler. */
   leases?: LeaseBook;
   /** Run the password-free DNS/TCP/TLS/HTTP probe when connecting fails, and attach it to the error. */
@@ -190,7 +190,7 @@ export class PaseoSession {
       // Post-connect drops are retried by the SDK (it restores subscriptions). The initial connect is
       // bounded by our own deadline + fail-fast watcher below, because with reconnect enabled the SDK's
       // connect() never settles on a handshake timeout.
-      reconnect: { enabled: true, baseDelayMs: opts.reconnect?.baseDelayMs ?? 1_000, maxDelayMs: opts.reconnect?.maxDelayMs ?? 30_000 },
+      reconnect: { enabled: opts.reconnect?.enabled ?? true, baseDelayMs: opts.reconnect?.baseDelayMs ?? 1_000, maxDelayMs: opts.reconnect?.maxDelayMs ?? 30_000 },
       suppressSendErrors: true,
     });
     log("connect.start", { url: cfg.wsUrl });
@@ -262,7 +262,7 @@ export class PaseoSession {
       if (st.status === "connected") this.disconnectedSince = null;
       else if (st.status === "disconnected" || st.status === "connecting") {
         this.disconnectedSince ??= now;
-        if (now - this.disconnectedSince >= giveUp) void this.close("connection-lost");
+        if (giveUp > 0 && now - this.disconnectedSince >= giveUp) void this.close("connection-lost");
       }
     }, Math.max(20, Math.min(1_000, idle > 0 ? idle / 4 : 1_000, max > 0 ? max / 4 : 1_000)));
     tick.unref?.();
@@ -290,18 +290,46 @@ export class PaseoSession {
   }
 
   /** Detach: drop subscriptions, release every lease taken in this session, close the socket. Idempotent. */
-  async close(reason: CloseReason = "closed"): Promise<void> {
+  /**
+   * Detach the socket. By default every lease taken in this session is released.
+   * Pass `{ releaseLeases: false }` for a watchdog teardown: activation state stays in the
+   * LeaseBook so a successor session can adopt it and resume from the last cursor.
+   */
+  async close(reason: CloseReason = "closed", opts: { releaseLeases?: boolean } = {}): Promise<void> {
     if (this.state !== "open") return;
     this.state = "closing";
     this.reason = reason;
     for (const t of this.timers) clearInterval(t);
     for (const s of [...this.subs]) await s.close().catch(() => {});
-    for (const id of this.borrowedHere) this.leases.release(id, { cause: reason === "closed" ? "session-closed" : reason });
+    if (opts.releaseLeases !== false) {
+      for (const id of this.borrowedHere) this.leases.release(id, { cause: reason === "closed" ? "session-closed" : reason });
+    }
     this.borrowedHere.clear();
     await withTimeout("close", this.t.close, this.client.close()).catch(() => {});
     this.state = "closed";
     this.log("closed", { reason });
     for (const cb of this.closeListeners) { try { cb(reason); } catch { /* */ } }
+  }
+
+  /** RPC liveness probe. Idle chats emit no events, so the watchdog relies on this rather than traffic. */
+  async ping(timeoutMs = this.t.request): Promise<{ rttMs: number }> {
+    const r: any = await this.call("request", "ping", () => this.client.ping({ timeoutMs }), timeoutMs);
+    return { rttMs: Number(r?.rttMs ?? 0) };
+  }
+
+  connectionState(): { status: string; reason?: string } {
+    const st: any = this.client.getConnectionState();
+    return { status: String(st?.status ?? "unknown"), reason: st?.reason ? String(st.reason) : undefined };
+  }
+
+  /**
+   * Attach already-borrowed chats on a freshly opened session without calling borrow()
+   * (which would reset activation). Used by the watchdog after a reconnect.
+   */
+  adoptBorrowed(): string[] {
+    const ids = [...this.leases.borrowedIds()];
+    for (const id of ids) this.borrowedHere.add(id);
+    return ids;
   }
 
   // ---------------------------------------------------------------- leases
@@ -344,7 +372,7 @@ export class PaseoSession {
     if (!from) {
       const p: any = await this.call("request", "timeline (activation point)", () =>
         this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: 1, projection: "projected" } as any));
-      from = eventsFromTimelinePage(chatId, p).endCursor ?? { epoch: "", seq: 0 };
+      from = cursorFromPage(eventsFromTimelinePage(chatId, p));
     }
     const l = this.leases.activate(chatId, { reason: opts.reason, cursor: from });
     this.log("lease.activate", { chatId });
@@ -507,31 +535,47 @@ export class PaseoSession {
           this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: 200, projection: "projected" } as any), this.t.subscribe);
         const page = eventsFromTimelinePage(chatId, p);
         for (const ev of page.events) deliver(ev);
-        if (page.endCursor) { cursor = page.endCursor; emptyAtBaseline = false; }
+        cursor = cursorFromPage(page);
+        emptyAtBaseline = false;
         return;
       }
       if (!cursor) {
         // Baseline at the current tail so later gaps can be filled without replaying history.
         const p: any = await this.call("subscribe", "timeline baseline", () =>
           this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: 1, projection: "projected" } as any), this.t.subscribe);
-        const { endCursor } = eventsFromTimelinePage(chatId, p);
-        if (endCursor && !cursor) cursor = endCursor;
-        else if (!endCursor) emptyAtBaseline = true;
+        const page = eventsFromTimelinePage(chatId, p);
+        cursor = cursorFromPage(page);
+        emptyAtBaseline = cursor.seq === 0 && page.events.length === 0;
         return;
       }
+      const resume: Cursor = cursor;
+      let delivered = 0;
       for (let i = 0; i < 50 && !closed; i++) {
         const from: Cursor = cursor;
         const p: any = await this.call("subscribe", "timeline catch-up", () =>
           this.client.agents.ref(chatId).timeline.refetch({ direction: "after", cursor: from, limit: 200, projection: "projected" } as any), this.t.subscribe);
         const page = eventsFromTimelinePage(chatId, p);
         if (page.reset) {
-          deliver({ kind: "reset", chatId, epoch: page.endCursor?.epoch ?? "" });
-          cursor = page.endCursor;
-          return;
+          deliver({ kind: "reset", chatId, epoch: page.endCursor?.epoch ?? cursorFromPage(page).epoch });
+          // Don't silently skip entries: a reset/stale after-cursor must still deliver items after `from`.
+          const newer = eventsAfterCursor(page.events, resume);
+          for (const ev of newer) { deliver(ev); delivered += 1; }
+          cursor = cursorFromPage(page);
+          if (newer.length) return;
+          break;
         }
-        for (const ev of page.events) deliver(ev);
+        for (const ev of eventsAfterCursor(page.events, resume)) { deliver(ev); delivered += 1; }
         if (page.endCursor && (!cursor || page.endCursor.seq > cursor.seq || page.endCursor.epoch !== cursor.epoch)) cursor = page.endCursor;
-        if (page.events.length < 200) return;
+        if (page.events.length < 200) break;
+      }
+      // Safety net: if "after" returned nothing (or a reset without entries), scan a bounded tail
+      // and deliver anything strictly after `from` so a reconnect gap cannot be missed.
+      if (delivered === 0 && !closed) {
+        const p: any = await this.call("subscribe", "timeline catch-up (tail filter)", () =>
+          this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: 200, projection: "projected" } as any), this.t.subscribe);
+        const page = eventsFromTimelinePage(chatId, p);
+        for (const ev of eventsAfterCursor(page.events, resume)) deliver(ev);
+        cursor = cursorFromPage(page);
       }
     };
     const sdkSub: any = this.client.agents.ref(chatId).timeline.subscribe((raw: any) => {
@@ -544,7 +588,8 @@ export class PaseoSession {
       }
       if (ev.kind === "reset") {
         deliver(ev);
-        cursor = null;
+        // Keep the last cursor and catch up (after-cursor + tail filter) so a replacement
+        // during a reconnect cannot silently skip items that arrived in the gap.
         emptyAtBaseline = false;
         queue = queue.then(catchUp).catch(() => {});
         return;
