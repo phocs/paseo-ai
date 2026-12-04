@@ -118,12 +118,13 @@ test("non-blocking consumer under a burst: the producer never waits, consumer pu
   rmSync(d, { recursive: true, force: true });
 });
 
-test("isReadyEvent: assistant/turn-finished/attention are ready; plain tool calls are not unless marked actionable", () => {
+test("isReadyEvent: assistant/turn-finished/attention are ready; reasoning and tool calls are not", () => {
   assert.equal(isReadyEvent(assistant("c", 1, "pong")), true);
   assert.equal(isReadyEvent({ kind: "turn", chatId: "c", phase: "completed", actionable: false }), true);
   assert.equal(isReadyEvent({ kind: "permission_requested", chatId: "c", request: {}, actionable: false }), true);
   assert.equal(isReadyEvent(tool("c", 1)), false);
-  assert.equal(isReadyEvent({ ...tool("c", 2), actionable: true }), true);
+  assert.equal(isReadyEvent({ ...tool("c", 2), actionable: true }), false);
+  assert.equal(isReadyEvent({ kind: "timeline", itemType: "reasoning", actionable: true } as any), false);
   const rec = queuedFromChatEvent(assistant("c", 5, "pong"), 1, Date.parse("2026-12-03T19:00:01.000Z"));
   assert.equal(rec.ingestLagMs, 1000);
 });

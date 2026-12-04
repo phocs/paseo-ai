@@ -43,12 +43,14 @@ export interface QueueStats {
 }
 
 export function isReadyEvent(ev: Pick<ChatEvent, "kind" | "actionable"> & { itemType?: string; phase?: string }): boolean {
-  if (ev.actionable === true) return true;
   const kind = ev.kind === "timeline" ? String((ev as any).itemType ?? "timeline") : ev.kind === "turn" ? `turn:${(ev as any).phase}` : ev.kind;
+  // Ready queue is for things a parent agent should drain: agent/user messages, finished turns, attention.
+  // Reasoning tokens and tool calls stay in the durable log but are not ready.
   return (
     kind === "assistant_message" ||
     kind === "agent_message" ||
     kind === "notification" ||
+    kind === "user_message" ||
     kind === "turn:completed" ||
     kind === "turn:failed" ||
     kind === "permission_requested"
