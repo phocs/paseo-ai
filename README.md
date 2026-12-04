@@ -53,6 +53,17 @@ reimplementing the wire protocol.
   on the inbox with `fs.watch` (not a poll) until the next actionable event after the consumer cursor,
   prints compact JSON (agentId, kind, time, first 300 characters), and exits 0 — or 2 on timeout — so
   a parent agent is woken by the process finishing, typically in under 2s.
+- **Persistent notification daemon (primary).** `bin/daemon.ts` holds long-lived WebSocket
+  subscriptions for every chat listed in a config file (`$PASEO_STATE_DIR/config.json`, not
+  committed). The watchdog keeps the session alive. The socket reader only enqueues; a consumer
+  loop appends one event at a time to a durable JSONL queue (`$PASEO_STATE_DIR/events.jsonl`)
+  with receive timestamp, chatId, kind, and a short summary. Actionable events (agent/assistant
+  message, finished turn, attention) are marked ready. Drain on demand with
+  `paseo-ai queue drain [--since <id>] [--chat <id>]`, `queue peek`, and `queue stats`.
+  `scripts/supervise.sh` restarts the daemon on crash (one instance only). `scripts/keepalive.sh`
+  is a one-minute idempotent check of the supervisor pidfile for hosts without cron or
+  systemd --user. The one-shot `wait` command remains as an optional helper.
+
 
   Lease fields: `borrowedAt`, `contextWindow`, `contextCursor`, `activatedAt`, `activationCursor`,
   `activationReason`, `autoActivate`, `reason`, `task`, `releasedAt`.
@@ -66,8 +77,9 @@ reimplementing the wire protocol.
 ```
 src/client/      agent-facing client library (session, config, errors, timeouts, events, guards)
 src/scheduler/   imported paseo-scheduler phase 1: discovery, registry, addressing, poller, router
-bin/paseo-ai.ts     CLI (`wait --agent <id> --timeout <s>`)
-bin/monitor.ts     read-only watchdog monitor (inbox + inbox.summary.jsonl)
+bin/paseo-ai.ts     CLI (`queue drain|peek|stats`; optional `wait`)
+bin/daemon.ts      persistent read-only notification daemon (durable queue)
+bin/monitor.ts     earlier read-only monitor (superseded by bin/daemon.ts)
 bin/scheduler.ts scheduler CLI (session open|close|status, chats, lease borrow|release|list, migrate, inbox)
 scripts/         scheduler supervisor
 test/client/     client unit + integration tests

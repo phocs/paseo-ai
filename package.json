@@ -15,7 +15,9 @@
     "test:client": "node --test \"test/client/*.test.ts\"",
     "test:scheduler": "node --test \"test/scheduler/*.test.ts\"",
     "scheduler": "node bin/scheduler.ts",
-    "monitor": "node bin/monitor.ts"
+    "monitor": "node bin/monitor.ts",
+    "daemon": "node bin/daemon.ts",
+    "queue": "node bin/paseo-ai.ts queue"
   },
   "dependencies": {
     "@getpaseo/client": "0.19.1"
