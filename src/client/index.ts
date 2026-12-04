@@ -10,3 +10,4 @@ export * from "./summary.ts";
 export * from "./queue.ts";
 export * from "./wait.ts";
 export * from "./durable-queue.ts";
+export * from "./pidlock.ts";

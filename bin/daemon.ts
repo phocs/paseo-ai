@@ -8,9 +8,10 @@
  *
  * NEVER opened with allowWrites; this file must not call sendMessage or any write method.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { configFromEnv } from "../src/client/config.ts";
+import { foreignLivePid, writePid } from "../src/client/pidlock.ts";
 import { PaseoSession } from "../src/client/session.ts";
 import { LeaseBook } from "../src/core/leases.ts";
 import { EventQueue } from "../src/client/queue.ts";
@@ -33,17 +34,11 @@ const contextWindow = Math.max(0, Number.parseInt(process.env.PASEO_MONITOR_CONT
 
 mkdirSync(stateDir, { recursive: true });
 
-// Idempotent single instance: refuse to start if another daemon pid is alive.
-if (existsSync(pidPath)) {
-  const prev = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
-  if (Number.isFinite(prev)) {
-    try {
-      process.kill(prev, 0);
-      die(`daemon already running pid ${prev}`, 1);
-    } catch { /* stale pidfile */ }
-  }
-}
-writeFileSync(pidPath, String(process.pid));
+// Idempotent single instance: refuse if a *other* daemon is alive.
+// The supervisor may already have written our pid; that is not a second instance.
+const other = foreignLivePid(pidPath);
+if (other) die(`daemon already running pid ${other}`, 1);
+writePid(pidPath);
 
 const cfg = configFromEnv();
 const leases = new LeaseBook(join(stateDir, "leases.json"));
