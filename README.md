@@ -20,6 +20,25 @@ reimplementing the wire protocol.
   (`borrow(chatId, reason)`) before its timeline is read, its events are subscribed, or anything is written
   to it; `release(chatId)` gives it back, and closing a session (or its TTL) releases everything.
   Listings show every chat as the user's with an *in use by paseo-agent* flag.
+- **Borrow ≠ act: context window + explicit activation.** `borrow()` fetches a bounded recent-context
+  window (`contextWindow`, default 20) and returns it as **context only** (`context: true, actionable: false`;
+  never routed as urgent/deferred). Prior history is never processed as actionable. The agent chooses when to
+  start receiving notifications with `activate(chatId, { reason, from? })`; until then new items are delivered
+  as visible context with `actionable: false`, and the scheduler routes nothing for that chat. Opt-in
+  auto-activation triggers: `autoActivate: { onMention: true }` (a new message addressed to the agent) and
+  `{ onOwnPromptFinish: true }` (the finish of a prompt sent in this session). Re-borrowing after a release
+  resets everything (new context window, not activated). Chats created by the session are activated from
+  their start (work the agent assigned).
+
+  ```ts
+  const { context } = await s.borrow(chatId, "review the plan", { contextWindow: 10, autoActivate: { onMention: true } });
+  // ...read context, decide...
+  await s.activate(chatId, { reason: "taking over the review" });
+  s.subscribe(chatId, (e) => { if (e.actionable) handle(e); });
+  ```
+
+  Lease fields: `borrowedAt`, `contextWindow`, `contextCursor`, `activatedAt`, `activationCursor`,
+  `activationReason`, `autoActivate`, `reason`, `task`, `releasedAt`.
 - **Read-only by default.** Write-capable methods exist but refuse unless the session was opened with
   `allowWrites: true` *and* the target chat is currently borrowed.
 - **Secrets stay secret.** The password is read from the environment, held in a closure, sent only in the

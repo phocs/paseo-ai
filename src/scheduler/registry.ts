@@ -11,6 +11,9 @@ export interface ChatEntry {
   borrowedBy: Borrower | null;
   borrowedAt: string | null;
   releasedAt: string | null;
+  contextWindow: number | null; // recent items fetched at borrow as context only
+  activatedAt: string | null; // null = borrowed but not activated: nothing is routed
+  activationCursor: { epoch: string; seq: number } | null;
   reason: string | null; // why it was (last) borrowed
   task: string | null;
   title: string | null;
@@ -134,6 +137,9 @@ export class Registry {
           owner: OWNER,
           borrowedBy: null,
           borrowedAt: null,
+          contextWindow: null,
+          activatedAt: null,
+          activationCursor: null,
           releasedAt: null,
           reason: null,
           task: null,
@@ -191,6 +197,15 @@ export class Registry {
       e.owner = OWNER;
       e.borrowedBy = l?.borrowedBy === BORROWER ? BORROWER : null;
       e.borrowedAt = l?.borrowedAt ?? null;
+      const freshBorrow = l?.borrowedBy === BORROWER && e.borrowedAt !== (l?.borrowedAt ?? null);
+      if (freshBorrow) {
+        // New lease: re-baseline at the current tail so prior history is never processed as actionable.
+        e.cursor = null;
+        e.polledUpdatedAt = null;
+      }
+      e.contextWindow = l?.contextWindow ?? null;
+      e.activatedAt = l?.activatedAt ?? null;
+      e.activationCursor = l?.activationCursor ?? null;
       e.releasedAt = l?.releasedAt ?? null;
       e.reason = l?.reason ?? null;
       e.task = l?.task ?? null;
@@ -221,6 +236,9 @@ export function withLeaseDefaults(e: any): ChatEntry {
     owner: OWNER,
     borrowedBy: e.borrowedBy === BORROWER ? BORROWER : null,
     borrowedAt: e.borrowedAt ?? null,
+    contextWindow: e.contextWindow ?? null,
+    activatedAt: e.activatedAt ?? null,
+    activationCursor: e.activationCursor ?? null,
     releasedAt: e.releasedAt ?? null,
     reason: e.reason ?? null,
     task: e.task ?? null,

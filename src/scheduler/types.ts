@@ -72,4 +72,6 @@ export interface SchedulerEvent {
   text: string;
   reason: string; // why it was forwarded (which addressing rule matched)
   urgency?: Urgency;
+  /** Set when this event auto-activates the lease (opt-in trigger); activation point = this seq. */
+  activateAtSeq?: number;
 }

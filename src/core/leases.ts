@@ -11,8 +11,9 @@ import { dirname } from "node:path";
  * `lease borrow|release` in another process is seen by a running session on its next tick.
  */
 export const OWNER = "user" as const;
-export const BORROWER = "paseo-agent" as const;
-export type Borrower = typeof BORROWER;
+/** The agent's name in leases (borrowedBy). Set PASEO_AGENT_NAME to identify your agent. */
+export const BORROWER: string = process.env.PASEO_AGENT_NAME || "paseo-agent";
+export type Borrower = string;
 
 export interface Lease {
   chatId: string;
@@ -20,6 +21,16 @@ export interface Lease {
   borrowedBy: Borrower | null; // null = back in the user's pool
   borrowedAt: string | null; // last time it was borrowed
   releasedAt: string | null; // last time it was released (null while borrowed and never released)
+  /** Size of the recent-context window fetched at borrow (context only, never actionable). */
+  contextWindow: number | null;
+  /** Timeline tail at borrow time: everything at/before it is context, never processed as actionable. */
+  contextCursor: { epoch: string; seq: number } | null;
+  /** Set by activate() (or an opted-in auto trigger). Until then nothing is routed/actionable. */
+  activatedAt: string | null;
+  activationCursor: { epoch: string; seq: number } | null;
+  activationReason: string | null;
+  /** Opt-in automatic activation triggers. */
+  autoActivate: { onMention: boolean; onOwnPromptFinish: boolean };
   reason: string | null; // why it was (last) borrowed
   task: string | null; // optional task tag
   releaseCause: string | null; // "released" | "session-closed" | "ttl" | "chat-removed" | "migrated" ...
@@ -84,7 +95,7 @@ export class LeaseBook {
   }
 
   /** Mark a chat in use by paseo-agent. A reason is mandatory: borrowing must be deliberate. */
-  borrow(chatId: string, opts: { reason: string; task?: string | null; now?: string }): Lease {
+  borrow(chatId: string, opts: { reason: string; task?: string | null; now?: string; contextWindow?: number | null; contextCursor?: { epoch: string; seq: number } | null; autoActivate?: Partial<Lease["autoActivate"]> }): Lease {
     if (!chatId) throw new LeaseError("borrow: chatId required");
     const reason = (opts.reason ?? "").trim();
     if (!reason) throw new LeaseError("borrow: a reason is required (why paseo-agent needs this chat)");
@@ -103,6 +114,13 @@ export class LeaseBook {
       owner: OWNER,
       borrowedBy: BORROWER,
       borrowedAt: now,
+      contextWindow: opts.contextWindow ?? null,
+      contextCursor: opts.contextCursor ?? null,
+      // A fresh borrow always starts NOT activated (re-borrow resets activation).
+      activatedAt: null,
+      activationCursor: null,
+      activationReason: null,
+      autoActivate: { onMention: opts.autoActivate?.onMention === true, onOwnPromptFinish: opts.autoActivate?.onOwnPromptFinish === true },
       releasedAt: prev?.releasedAt ?? null,
       reason,
       task: opts.task ?? null,
@@ -140,9 +158,58 @@ export class LeaseBook {
   }
 
   /** Import a historical lease verbatim (migration). */
+  /** Record the context cursor learned after borrow(). */
+  setContextCursor(chatId: string, cursor: { epoch: string; seq: number } | null, now: string = new Date().toISOString()): void {
+    this.patchBorrowed(chatId, { contextCursor: cursor }, now);
+  }
+
+  /**
+   * Start actively receiving notifications for a borrowed chat from an agent-chosen point.
+   * Items after `cursor` (default: the context cursor) become actionable.
+   */
+  activate(chatId: string, opts: { reason: string; cursor?: { epoch: string; seq: number } | null; now?: string }): Lease {
+    const reason = (opts.reason ?? "").trim();
+    if (!reason) throw new LeaseError("activate: a reason is required");
+    const now = opts.now ?? new Date().toISOString();
+    const l = this.patchBorrowed(chatId, {}, now);
+    if (!l) throw new LeaseError(`activate: chat ${chatId} is not borrowed`);
+    return this.patchBorrowed(chatId, { activatedAt: now, activationCursor: opts.cursor ?? l.contextCursor ?? null, activationReason: reason }, now)!;
+  }
+
+  private patchBorrowed(chatId: string, patch: Partial<Lease>, now: string): Lease | null {
+    const m = this.read();
+    const l = m.get(chatId);
+    if (!l || l.borrowedBy !== BORROWER) return null;
+    const n = { ...l, ...patch };
+    m.set(chatId, n);
+    this.write(m, now);
+    return n;
+  }
+
   put(lease: Lease, now: string = new Date().toISOString()): void {
     const m = this.read();
-    m.set(lease.chatId, { ...lease, owner: OWNER });
+    m.set(lease.chatId, { ...EMPTY_LEASE_FIELDS, ...lease, owner: OWNER });
     this.write(m, now);
   }
+}
+
+const EMPTY_LEASE_FIELDS = {
+  contextWindow: null,
+  contextCursor: null,
+  activatedAt: null,
+  activationCursor: null,
+  activationReason: null,
+  autoActivate: { onMention: false, onOwnPromptFinish: false },
+};
+
+/**
+ * Is a timeline item actionable for this lease? Only if the chat is borrowed AND activated AND the
+ * item is after the activation point. Everything else (incl. the borrow-time context window) is context.
+ */
+export function isActionable(lease: Lease | undefined, item: { epoch?: string; seq?: number; timestamp?: string }): boolean {
+  if (!lease || lease.borrowedBy !== BORROWER || !lease.activatedAt) return false;
+  const c = lease.activationCursor;
+  if (c && typeof item.seq === "number" && (item.epoch === undefined || c.epoch === "" || item.epoch === c.epoch)) return item.seq > c.seq;
+  if (item.timestamp) return item.timestamp > lease.activatedAt;
+  return true;
 }

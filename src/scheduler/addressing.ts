@@ -1,9 +1,12 @@
 import type { ChatEntry } from "./registry.ts";
+import { isActionable, type Lease } from "../core/leases.ts";
 import type { ChatSnapshot, SchedulerEvent, TimelineRow } from "./types.ts";
 
 export interface AddressingContext {
   /** Chat ids currently borrowed by paseo-agent (lease book). All chats are the user's. */
   borrowed: Set<string>;
+  /** Lease book snapshot: activation state decides what is actionable (routed). */
+  leases: Map<string, Lease>;
   mentionPatterns: RegExp[];
 }
 
@@ -45,7 +48,7 @@ export function eventsFromSnapshot(
   for (const p of snap.pendingPermissions) {
     if (known.has(p.id)) continue;
     const text = [p.title, p.description, p.name].filter(Boolean).join(" — ");
-    if (rel !== null) {
+    if (rel !== null && isActionable(ctx.leases.get(snap.id), { timestamp: snap.updatedAt })) {
       out.push({
         ...base,
         id: `${snap.id}:permission:${p.id}`,
@@ -62,7 +65,7 @@ export function eventsFromSnapshot(
   const ts = snap.attentionTimestamp;
   if (ts && ts !== entry.seenAttentionTs) {
     // On first sight the timestamp is history, not news: record it without emitting.
-    if (!opts.firstSight && rel !== null) {
+    if (!opts.firstSight && rel !== null && isActionable(ctx.leases.get(snap.id), { timestamp: ts })) {
       if (snap.attentionReason === "error") {
         out.push({ ...base, id: `${snap.id}:error:${ts}`, kind: "error", ts, text: clip(snap.lastError ?? "agent reported an error"), reason: rel });
       } else if (snap.attentionReason === "finished") {
@@ -86,8 +89,19 @@ export function eventsFromRows(
   const rel = relationOf(chat, ctx);
   const out: SchedulerEvent[] = [];
   if (rel === null) return out; // not borrowed: the user's chat, never read
+  const lease = ctx.leases.get(chat.id);
   for (const r of rows) {
     const base = { chatId: chat.id, chatTitle: chat.title, ts: r.timestamp };
+    if (!isActionable(lease, { seq: r.seqEnd, timestamp: r.timestamp })) {
+      // Borrowed but not activated (or before the activation point): context only, never routed —
+      // unless the agent opted into auto-activation on a mention.
+      const mention = (r.type === "assistant_message" || r.type === "notification") && mentionsMe(r.text, ctx);
+      if (mention && lease?.autoActivate?.onMention && !(lease.activatedAt && lease.borrowedAt && r.timestamp && r.timestamp <= lease.borrowedAt)) {
+        if (lease.contextCursor && r.seqEnd <= lease.contextCursor.seq) continue; // borrow-time context: never actionable
+        out.push({ ...base, id: `${chat.id}:mention:${r.seqEnd}`, kind: "mention", text: clip(r.text), reason: "auto-activated:mention", activateAtSeq: r.seqEnd - 1 });
+      }
+      continue;
+    }
     if (r.type === "assistant_message" || r.type === "notification") {
       if (mentionsMe(r.text, ctx)) {
         out.push({ ...base, id: `${chat.id}:mention:${r.seqEnd}`, kind: "mention", text: clip(r.text), reason: "mention" });

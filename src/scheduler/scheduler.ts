@@ -71,12 +71,13 @@ export class Scheduler {
   }
 
   private ctx(): AddressingContext {
-    return { borrowed: this.leases.borrowedIds(), mentionPatterns: this.cfg.mentionPatterns };
+    return { borrowed: this.leases.borrowedIds(), leases: this.leases.read(), mentionPatterns: this.cfg.mentionPatterns };
   }
 
   /** One full cycle: discovery (if due) -> poll -> route. Throws on API failure (caller backs off). */
   async tick(): Promise<{ events: SchedulerEvent[]; urgent: number; deferred: number }> {
     const t0 = Date.now();
+    this.registry.applyLeases(this.leases.read());
     const ctx = this.ctx();
     // Discovery doubles as the directory snapshot used by tier-0 diffing, so we list every tick
     // (one cheap call per 100 chats). Each full listing counts as one "miss round" for absent chats.
@@ -89,6 +90,7 @@ export class Scheduler {
       }
     }
     const polled = await pollOnce(this.api, this.registry, snapshots, ctx, { timelinePageLimit: this.cfg.timelinePageLimit });
+    for (const e of polled.events) if (e.activateAtSeq !== undefined) this.leases.activate(e.chatId, { reason: e.reason, cursor: { epoch: "", seq: e.activateAtSeq } });
     events.push(...polled.events);
     const routed = await this.router.route(events);
 

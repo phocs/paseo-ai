@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
-import { LeaseBook, LeaseError, type Lease } from "../core/leases.ts";
+import { BORROWER, isActionable, LeaseBook, LeaseError, type Lease } from "../core/leases.ts";
 import { configFromEnv, type ConnectionConfig } from "./config.ts";
 import { diagnose, type DiagnoseReport } from "./diagnose.ts";
 import { PaseoStageError, toStageError, type Stage } from "./errors.ts";
@@ -27,8 +27,24 @@ export interface SessionOptions {
   diagnoseOnFailure?: boolean;
   /** Redacted lifecycle log sink (never receives the password). */
   log?: (event: { at: string; event: string; [k: string]: unknown }) => void;
+  /** Patterns that count as "a message addressed to me" for the onMention auto-activation trigger. */
+  mentionPatterns?: RegExp[];
   /** Test seam. */
   createClient?: typeof createPaseoClient;
+}
+
+export interface BorrowOptions {
+  task?: string;
+  /** Recent items returned as CONTEXT ONLY (default 20, 0 = none). Never actionable. */
+  contextWindow?: number;
+  /** Opt-in automatic activation triggers (default: off). */
+  autoActivate?: { onMention?: boolean; onOwnPromptFinish?: boolean };
+}
+
+export interface BorrowResult {
+  lease: Lease;
+  /** Bounded recent context (oldest first), each marked { context: true, actionable: false }. */
+  context: ChatEvent[];
 }
 
 /** Metadata-only summary. Listing a chat never reads its transcript. */
@@ -147,6 +163,7 @@ export class PaseoSession {
   private readonly subs = new Set<EventSubscription>();
   private readonly closeListeners = new Set<(r: CloseReason) => void>();
   private readonly borrowedHere = new Set<string>();
+  private readonly ownPrompts = new Set<string>();
 
   private constructor(client: PaseoClient, cfg: ConnectionConfig, opts: SessionOptions, t: Timeouts) {
     this.client = client;
@@ -289,14 +306,79 @@ export class PaseoSession {
 
   // ---------------------------------------------------------------- leases
 
-  /** Mark a user's chat as in use by the agent. Required before reading its transcript, subscribing, or writing. */
-  borrow(chatId: string, reason: string, opts: { task?: string } = {}): Lease {
+  /**
+   * Borrow a user's chat. Returns a bounded recent-context window (CONTEXT ONLY: never actionable,
+   * never routed). Nothing becomes actionable until activate() (or an opted-in auto trigger).
+   * Re-borrowing after a release starts over (new context window, not activated).
+   */
+  async borrow(chatId: string, reason: string, opts: BorrowOptions = {}): Promise<BorrowResult> {
     this.ensureOpen();
     this.touch();
-    const l = this.leases.borrow(chatId, { reason, task: opts.task ?? null });
+    if (!reason?.trim()) throw new LeaseError("borrow: a reason is required");
+    const n = Math.max(0, Math.min(200, opts.contextWindow ?? 20));
+    let context: ChatEvent[] = [];
+    let contextCursor: Cursor | null = null;
+    try {
+      const p: any = await this.call("request", "timeline (borrow context)", () =>
+        this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: Math.max(1, n), projection: "projected" } as any));
+      const page = eventsFromTimelinePage(chatId, p);
+      contextCursor = page.endCursor ?? { epoch: "", seq: 0 };
+      context = n === 0 ? [] : page.events.slice(-n).map((e) => ({ ...e, context: true, actionable: false }));
+    } catch (e: any) {
+      if (!/not found/i.test(String(e?.message))) throw e;
+      contextCursor = { epoch: "", seq: 0 }; // unknown/new chat: nothing before borrow
+    }
+    const lease = this.leases.borrow(chatId, { reason, task: opts.task ?? null, contextWindow: n, contextCursor, autoActivate: opts.autoActivate });
     this.borrowedHere.add(chatId);
-    this.log("lease.borrow", { chatId });
+    this.log("lease.borrow", { chatId, contextItems: context.length });
+    return { lease, context };
+  }
+
+  /**
+   * Start actively receiving notifications for a borrowed chat, from an agent-chosen point.
+   * Default `from`: the chat's current tail (only items arriving after now are actionable).
+   */
+  async activate(chatId: string, opts: { reason: string; from?: Cursor }): Promise<Lease> {
+    this.requireBorrowed(chatId, "activate");
+    let from = opts.from ?? null;
+    if (!from) {
+      const p: any = await this.call("request", "timeline (activation point)", () =>
+        this.client.agents.ref(chatId).timeline.refetch({ direction: "tail", limit: 1, projection: "projected" } as any));
+      from = eventsFromTimelinePage(chatId, p).endCursor ?? { epoch: "", seq: 0 };
+    }
+    const l = this.leases.activate(chatId, { reason: opts.reason, cursor: from });
+    this.log("lease.activate", { chatId });
     return l;
+  }
+
+  private mentions(text: string): boolean {
+    const pats = this.opts.mentionPatterns ?? [new RegExp(BORROWER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")];
+    return !!text && pats.some((re) => re.test(text));
+  }
+
+  /** Mark an event actionable/context per the lease; apply opted-in auto-activation triggers. */
+  private classify(ev: ChatEvent): ChatEvent {
+    const lease = this.leases.get(ev.chatId);
+    if (!lease || lease.borrowedBy === null) return { ...ev, actionable: false };
+    if (ev.kind === "timeline") {
+      let actionable = isActionable(lease, { epoch: ev.epoch, seq: ev.seq, timestamp: ev.timestamp });
+      const afterContext = !lease.contextCursor || ev.seq > lease.contextCursor.seq || (lease.contextCursor.epoch !== "" && ev.epoch !== lease.contextCursor.epoch);
+      if (!actionable && afterContext && lease.autoActivate?.onMention && !ev.replayed && (ev.itemType === "assistant_message" || ev.itemType === "notification" || ev.itemType === "user_message") && this.mentions(String(ev.item?.text ?? ev.item?.message ?? ""))) {
+        this.leases.activate(ev.chatId, { reason: "auto: message addressed to me", cursor: { epoch: ev.epoch, seq: ev.seq - 1 } });
+        actionable = true;
+      }
+      return { ...ev, actionable };
+    }
+    if (ev.kind === "turn" && ev.phase !== "started" && this.ownPrompts.has(ev.chatId)) {
+      this.ownPrompts.delete(ev.chatId);
+      if (!lease.activatedAt && lease.autoActivate?.onOwnPromptFinish) {
+        this.leases.activate(ev.chatId, { reason: "auto: finish of a prompt I sent", cursor: null });
+        return { ...ev, actionable: true };
+      }
+    }
+    const fresh = this.leases.get(ev.chatId);
+    const actionable = !!fresh?.activatedAt && (!("timestamp" in ev) || !ev.timestamp || ev.timestamp >= fresh.activatedAt);
+    return { ...ev, actionable };
   }
 
   /** Give the chat back to the user: closes its subscriptions and releases the lease. */
@@ -391,7 +473,9 @@ export class PaseoSession {
         (opts.after ? { direction: "after", cursor: opts.after, limit, projection: "projected" } : { direction: "tail", limit, projection: "projected" }) as any,
       ),
     );
-    return eventsFromTimelinePage(chatId, payload);
+    const page = eventsFromTimelinePage(chatId, payload);
+    // Prior history is visible but never actionable unless after the activation point.
+    return { ...page, events: page.events.map((e) => ({ ...e, actionable: isActionable(this.leases.get(chatId), { epoch: (e as any).epoch, seq: (e as any).seq, timestamp: (e as any).timestamp }) })) };
   }
 
   /**
@@ -413,7 +497,7 @@ export class PaseoSession {
         cursor = { epoch: ev.epoch, seq: ev.seq };
       }
       this.touch();
-      try { handler(ev); } catch (e) { this.log("handler.error", { chatId, message: String((e as any)?.message ?? e) }); }
+      try { handler(this.classify(ev)); } catch (e) { this.log("handler.error", { chatId, message: String((e as any)?.message ?? e) }); }
     };
     let emptyAtBaseline = false;
     const catchUp = async () => {
@@ -499,6 +583,7 @@ export class PaseoSession {
   async sendMessage(chatId: string, text: string, opts: { activeTurnBehavior?: "steer" | "interrupt" | "queue" } = {}): Promise<void> {
     this.requireWrites("sendMessage");
     this.requireBorrowed(chatId, "sendMessage");
+    this.ownPrompts.add(chatId);
     await this.call("request", "agent.send", () => this.client.agents.ref(chatId).send(text, { activeTurnBehavior: opts.activeTurnBehavior ?? "steer" } as any));
   }
 
@@ -542,7 +627,10 @@ export class PaseoSession {
         ...(opts.labels ? { labels: opts.labels } : {}),
       } as any),
     );
-    this.borrow(h.id, opts.reason);
+    // A chat we created is work we assigned: borrow it and activate from its very start.
+    this.leases.borrow(h.id, { reason: opts.reason, contextWindow: 0, contextCursor: { epoch: "", seq: 0 } });
+    this.borrowedHere.add(h.id);
+    this.leases.activate(h.id, { reason: "created by this session", cursor: { epoch: "", seq: 0 } });
     return toChat(h.current() ?? { id: h.id }, this.leases.borrowedIds());
   }
 

@@ -22,6 +22,7 @@ test("end to end tick: discovery -> poll -> route; restart does not re-deliver",
   const s1 = new Scheduler(cfg(dir), api);
   const CHILD = "33333333-3333-4333-8333-333333333333";
   s1.leases.borrow(CHILD, { reason: "follow the checker" }); // only borrowed chats are read
+  s1.leases.activate(CHILD, { reason: "start notifications", now: "1970-01-01T00:00:00.000Z" }); // only activated ones are routed
   const t1 = await s1.tick();
   assert.equal(t1.events.length, 0);
   assert.equal(s1.registry.chats.size, 5);
@@ -51,6 +52,7 @@ test("a borrowed chat: finished turns are urgent; its removal is reported and th
   const s = new Scheduler(cfg(dir, { SCHEDULER_REMOVE_AFTER_MISSES: "1" }), api);
   const E02 = "55555555-5555-4555-8555-555555555555";
   s.leases.borrow(E02, { reason: "test" });
+  s.leases.activate(E02, { reason: "test", now: "1970-01-01T00:00:00.000Z" });
   await s.tick();
   api.setPages(page1.concat(page2.map((c) => (c.id === E02 ? { ...c, attentionTimestamp: "2026-12-04T10:00:00Z", updatedAt: "U2" } : c))));
   const t = await s.tick();

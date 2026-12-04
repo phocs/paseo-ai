@@ -172,7 +172,7 @@ export class Session {
   }
 
   ctx(): AddressingContext {
-    return { borrowed: this.leases.borrowedIds(), mentionPatterns: this.cfg.mentionPatterns };
+    return { borrowed: this.leases.borrowedIds(), leases: this.leases.read(), mentionPatterns: this.cfg.mentionPatterns };
   }
 
   writeStatus(): void {
@@ -209,6 +209,7 @@ export class Session {
   }
 
   private async bootstrap(subscribe: boolean): Promise<SessionOpenResult> {
+    this.registry.applyLeases(this.leases.read()); // fresh borrows re-baseline (no history processed)
     const ctx = this.ctx();
     this.status.stage = "discover";
     this.writeStatus();
@@ -314,7 +315,21 @@ export class Session {
     }
   }
 
+  /** Agent-chosen start of active notifications for a borrowed chat (see LeaseBook.activate). */
+  async activate(chatId: string, reason: string, from?: { epoch: string; seq: number }): Promise<Lease> {
+    const id = this.registry.resolveId(chatId) ?? chatId;
+    const lease = this.leases.activate(id, { reason, cursor: from ?? (this.registry.get(id)?.cursor ?? null) });
+    await this.syncLeases();
+    return lease;
+  }
+
   private async route(events: SchedulerEvent[]): Promise<RouteResult> {
+    for (const e of events) {
+      if (e.activateAtSeq !== undefined && !this.leases.get(e.chatId)?.activatedAt) {
+        this.leases.activate(e.chatId, { reason: e.reason, cursor: { epoch: "", seq: e.activateAtSeq } });
+      }
+    }
+    if (this.subscriber) this.subscriber.ctx = this.ctx();
     const routed = await this.router.route(events);
     this.status.counters.urgent += routed.urgent.length;
     this.status.counters.deferred += routed.deferred.length;

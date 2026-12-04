@@ -25,6 +25,9 @@ function usage(): never {
   chats [--json]        all known chats (all are the user's) with the "in use by paseo-agent" flag (offline)
   lease borrow <chatId> --reason "<why>" [--task <tag>]
                         mark a user's chat as in use by paseo-agent (required before reading/subscribing/writing)
+  lease borrow ... [--auto-mention]  opt into auto-activation when a message addresses the agent
+  lease activate <chatId> --reason "<why>"
+                        start routing notifications for a borrowed chat (until then: context only)
   lease release <chatId>  return it to the user's pool
   lease list [--json]   current and past leases
   migrate --from <oldStateDir> --borrowed id1,id2 --borrowed-at <iso> --released-at <iso> --reason "<why>"
@@ -88,16 +91,21 @@ async function main(): Promise<number> {
     if (sub === "list") {
       const all = [...book.read().values()];
       if (flag("--json")) console.log(JSON.stringify(all, null, 2));
-      else for (const l of all) console.log(`${l.chatId.slice(0, 8)}  owner=${l.owner}  borrowedBy=${l.borrowedBy ?? "-"}  borrowedAt=${l.borrowedAt ?? "-"}  releasedAt=${l.releasedAt ?? "-"}  ${l.reason ?? ""}`);
+      else for (const l of all) console.log(`${l.chatId.slice(0, 8)}  owner=${l.owner}  borrowedBy=${l.borrowedBy ?? "-"}  borrowedAt=${l.borrowedAt ?? "-"}  activatedAt=${l.activatedAt ?? "-"}  releasedAt=${l.releasedAt ?? "-"}  ${l.reason ?? ""}`);
       return 0;
     }
-    if (!rawId || (sub !== "borrow" && sub !== "release")) usage();
+    if (!rawId || (sub !== "borrow" && sub !== "release" && sub !== "activate")) usage();
     const id = reg.resolveId(rawId) ?? rawId;
     if (sub === "borrow") {
       const reason = flagValue("--reason");
       if (!reason) { console.error("lease borrow needs --reason"); return 64; }
-      const l = book.borrow(id, { reason, task: flagValue("--task") ?? null });
-      console.log(`borrowed ${l.chatId} (owner=user) since ${l.borrowedAt}`);
+      const l = book.borrow(id, { reason, task: flagValue("--task") ?? null, autoActivate: { onMention: flag("--auto-mention") } });
+      console.log(`borrowed ${l.chatId} (owner=user) since ${l.borrowedAt}; NOT activated (context only) — run 'lease activate' to start notifications`);
+    } else if (sub === "activate") {
+      const reason = flagValue("--reason");
+      if (!reason) { console.error("lease activate needs --reason"); return 64; }
+      const l = book.activate(id, { reason });
+      console.log(`activated ${l.chatId} at ${l.activatedAt}`);
     } else {
       const l = book.release(id);
       console.log(l ? `released ${l.chatId} at ${l.releasedAt}` : `${id} was not borrowed`);

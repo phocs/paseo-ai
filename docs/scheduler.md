@@ -29,6 +29,9 @@ node bin/scheduler.ts session status
    stored `(epoch, seq)` cursor (baseline = current tail on first sight, no replay).
 4. **Subscribe** (when not `--once`) — `timeline.subscribe` on each borrowed chat, on the same socket.
    `lease borrow` / `lease release` during the session (any process) are picked up within ~0.5s.
+   A borrowed chat is **not routed** until `lease activate <id> --reason ...` (or, with
+   `lease borrow --auto-mention`, a new message addressed to the agent). A fresh borrow re-baselines at the
+   current tail, so history before the borrow is never processed as actionable.
 5. **Detach** — unsubscribe, close the socket, **release every lease**, write `stage=detached`. Auto-detach at TTL or
    `session close`. On a drop while attached, the stuck client is discarded and a **new** client is
    connected (exponential backoff); cursors are used to catch up, then we resubscribe.

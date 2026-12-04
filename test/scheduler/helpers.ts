@@ -3,6 +3,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeSnapshot, normalizeTimelinePayload, type PaseoApi } from "../../src/scheduler/api.ts";
 import type { AddressingContext } from "../../src/scheduler/addressing.ts";
+import type { Lease } from "../../src/core/leases.ts";
+
+export const activeLease = (id: string, over: Partial<Lease> = {}): Lease => ({
+  chatId: id, owner: "user", borrowedBy: "paseo-agent", borrowedAt: "1970-01-01T00:00:00.000Z", releasedAt: null, reason: "test", task: null, releaseCause: null,
+  contextWindow: null, contextCursor: null, activatedAt: "1970-01-01T00:00:00.000Z", activationCursor: null, activationReason: "test",
+  autoActivate: { onMention: false, onOwnPromptFinish: false }, ...over,
+});
 import type { ChatSnapshot, TimelineCursor, TimelinePage } from "../../src/scheduler/types.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -18,8 +25,10 @@ export function fixtureChats(): { page1: ChatSnapshot[]; page2: ChatSnapshot[] }
   };
 }
 
+/** Test ctx: every borrowed id gets an ACTIVATED lease unless `leases` is given explicitly. */
 export const ctx = (over: Partial<AddressingContext> = {}): AddressingContext => ({
-  borrowed: new Set(),
+  borrowed: over.borrowed ?? new Set(),
+  leases: over.leases ?? new Map([...(over.borrowed ?? [])].map((id) => [id, activeLease(id)])),
   mentionPatterns: [/paseo-agent/i, /\bagentbot\b/i, /\bstakeholder\b/i],
   ...over,
 });

@@ -5,7 +5,7 @@ export interface Cursor {
   seq: number;
 }
 
-export type ChatEvent =
+export type ChatEvent = (
   | { kind: "timeline"; chatId: string; seq: number; epoch: string; itemType: string; item: any; turnId?: string; timestamp?: string; replayed?: boolean }
   | { kind: "turn"; chatId: string; phase: "started" | "completed" | "failed" | "canceled"; turnId?: string; timestamp?: string; detail?: any }
   | { kind: "permission_requested"; chatId: string; request: any; timestamp?: string }
@@ -14,7 +14,16 @@ export type ChatEvent =
   | { kind: "rewind"; chatId: string; epoch: string; seq: number; retireFromSeq: number }
   | { kind: "restored"; chatId: string } // socket reconnected; missed rows are replayed right after
   | { kind: "error"; chatId: string; error: string }
-  | { kind: "other"; chatId: string; type: string; raw: any };
+  | { kind: "other"; chatId: string; type: string; raw: any }
+) & {
+  /**
+   * true only when the chat is borrowed AND activated AND the item is after the activation point.
+   * Everything else is context: visible, never to be acted on or routed.
+   */
+  actionable?: boolean;
+  /** Part of the bounded recent-context window returned by borrow(). */
+  context?: boolean;
+};
 
 /** Map one SDK PaseoAgentTimelineEvent to zero or one ChatEvent. */
 export function normalizeStreamEvent(raw: any): ChatEvent | null {

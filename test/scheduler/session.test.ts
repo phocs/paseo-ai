@@ -56,6 +56,7 @@ test("session live: subscribes only to borrowed chats; borrow/release adjust sub
   api.setPages([...page1, ...page2]);
   const s = new Session(cfg(dir, { SCHEDULER_SESSION_TTL_MS: "60000" }), { connect: async () => api });
   s.leases.borrow(CHILD, { reason: "t" });
+  s.leases.activate(CHILD, { reason: "t", now: "1970-01-01T00:00:00.000Z" });
   const r = await s.open({ subscribe: true });
   assert.deepEqual(r.subscribed, [CHILD]);
   // borrow during the session -> subscribed; release -> unsubscribed
@@ -121,4 +122,37 @@ test("TTL expiry auto-releases every borrowed chat (cause ttl)", async () => {
   assert.equal(s.leases.borrowedIds().size, 0);
   assert.equal(s.leases.get(GA)?.releaseCause, "ttl");
   assert.equal(api.timelineHandlers.get(GA)?.length ?? 0, 0);
+});
+
+test("activation model: borrow gives context only; nothing routed before activate(); routed after; mention auto-activation is opt-in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ses-"));
+  const api = new FakeApi();
+  api.setPages([...page1, ...page2]);
+  const s = new Session(cfg(dir, { SCHEDULER_SESSION_TTL_MS: "60000" }), { connect: async () => api });
+  s.leases.borrow(CHILD, { reason: "look" });
+  await s.open({ subscribe: true });
+  const routedCount = () => s.status.counters.urgent + s.status.counters.deferred;
+  // borrowed, not activated: a blocking question is NOT routed
+  api.emitTimeline(CHILD, { kind: "rows", rows: [row("assistant_message", "paseo-agent, please confirm?", 50, { timestamp: new Date().toISOString() })], endCursor: { epoch: "e", seq: 50 } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(routedCount(), 0, "nothing routed before activate()");
+  await s.activate(CHILD, "agent is now working on it", { epoch: "", seq: 50 });
+  api.emitTimeline(CHILD, { kind: "rows", rows: [row("assistant_message", "paseo-agent, please confirm again?", 51, { timestamp: new Date().toISOString() })], endCursor: { epoch: "e", seq: 51 } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(routedCount(), 1, "routed after activate()");
+
+  // re-borrow resets activation; with onMention opt-in, a new mention auto-activates and is routed
+  await s.release(CHILD);
+  s.leases.borrow(CHILD, { reason: "again", autoActivate: { onMention: true } });
+  await s.syncLeases();
+  assert.equal(s.leases.get(CHILD)?.activatedAt, null, "re-borrow resets activation");
+  api.emitTimeline(CHILD, { kind: "rows", rows: [row("assistant_message", "just chatting", 60, { timestamp: new Date().toISOString() })], endCursor: { epoch: "e", seq: 60 } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(routedCount(), 1, "non-mention not routed while not activated");
+  api.emitTimeline(CHILD, { kind: "rows", rows: [row("assistant_message", "paseo-agent can you take this?", 61, { timestamp: new Date().toISOString() })], endCursor: { epoch: "e", seq: 61 } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(routedCount(), 2, "mention auto-activates and is routed");
+  assert.ok(s.leases.get(CHILD)?.activatedAt);
+  assert.equal(s.leases.get(CHILD)?.activationReason, "auto-activated:mention");
+  await s.detach();
 });

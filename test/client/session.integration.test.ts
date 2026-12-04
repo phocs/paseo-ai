@@ -75,7 +75,7 @@ test("leases gate transcripts, subscriptions and writes; read-only session refus
   assert.ok(listed.some((c) => c.id === chat.id && c.owner === "user" && !c.inUseByAgent));
   await assert.rejects(r.timeline(chat.id), (e: any) => e.stage === "write-guard" && e.code === "NOT_BORROWED");
   assert.throws(() => r.subscribe(chat.id, () => {}), (e: any) => e.code === "NOT_BORROWED");
-  r.borrow(chat.id, "read its transcript");
+  await r.borrow(chat.id, "read its transcript");
   const tl = await r.timeline(chat.id);
   assert.ok(Array.isArray(tl.events));
   await assert.rejects(r.sendMessage(chat.id, "hi"), (e: any) => e.code === "READ_ONLY");
@@ -115,7 +115,7 @@ test("event subscription over WebSocket: live timeline + turn events, cursor res
 test("idle window auto-detaches and releases leases", async () => {
   const leases = new LeaseBook(null);
   const s = await open({ idleMs: 300, leases });
-  s.borrow("00000000-0000-4000-8000-000000000001", "idle test");
+  await s.borrow("00000000-0000-4000-8000-000000000001", "idle test", { contextWindow: 0 });
   await waitFor(() => !s.isOpen, 3000);
   assert.equal(s.closeReason, "idle");
   assert.equal(leases.borrowedIds().size, 0);
@@ -145,7 +145,7 @@ test("socket drop: SDK reconnects with backoff, subscription restored, missed ro
   const writer = await open({ allowWrites: true }); // direct connection, used to make progress while the proxy is down
   const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-reconnect", reason: "reconnect test" });
   const s = await PaseoSession.open({ config: makeConfig({ url: `http://127.0.0.1:${pport}`, password: d.password }), reconnect: { baseDelayMs: 100, maxDelayMs: 300 } });
-  s.borrow(chat.id, "follow");
+  await s.borrow(chat.id, "follow");
   const evs: ChatEvent[] = [];
   const sub = s.subscribe(chat.id, (e) => evs.push(e));
   await sub.ready;
@@ -169,4 +169,73 @@ test("socket drop: SDK reconnects with backoff, subscription restored, missed ro
     await writer.close();
     proxy2.close();
   }
+});
+
+const textOf = (e: any) => e.item?.text;
+
+test("activation model: borrow returns context only; nothing actionable before activate(); actionable after; re-borrow resets", async () => {
+  const writer = await open({ allowWrites: true });
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-activation", reason: "activation test" });
+  await writer.sendMessage(chat.id, "early message");
+  await new Promise((r) => setTimeout(r, 400));
+
+  const s = await open({ leases: new LeaseBook(null) });
+  const { lease, context } = await s.borrow(chat.id, "look at it", { contextWindow: 5 });
+  assert.ok(context.length >= 1 && context.length <= 5);
+  assert.ok(context.some((e) => textOf(e) === "early message"), "recent history returned as context");
+  assert.ok(context.every((e) => e.context === true && e.actionable === false), "context is never actionable");
+  assert.equal(lease.activatedAt, null);
+  assert.equal(lease.contextWindow, 5);
+  const tl = await s.timeline(chat.id);
+  assert.ok(tl.events.every((e) => e.actionable === false), "prior history never actionable");
+
+  const evs: ChatEvent[] = [];
+  const sub = s.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  assert.ok(!evs.some((e: any) => e.kind === "timeline" && textOf(e) === "early message"), "no history replay on subscribe");
+  await writer.sendMessage(chat.id, "before activation");
+  await waitFor(() => evs.some((e) => textOf(e) === "before activation"));
+  assert.equal(evs.find((e) => textOf(e) === "before activation")!.actionable, false, "buffered/visible but not actionable before activate()");
+
+  const act = await s.activate(chat.id, { reason: "agent starts working" });
+  assert.ok(act.activatedAt && act.activationCursor);
+  await writer.sendMessage(chat.id, "after activation");
+  await waitFor(() => evs.some((e) => textOf(e) === "after activation"));
+  assert.equal(evs.find((e) => textOf(e) === "after activation")!.actionable, true, "actionable after activate()");
+
+  // re-borrow resets activation; opt-in mention trigger auto-activates
+  await sub.close();
+  await s.release(chat.id);
+  const again = await s.borrow(chat.id, "second look", { contextWindow: 3, autoActivate: { onMention: true } });
+  assert.equal(again.lease.activatedAt, null, "re-borrow resets activation");
+  assert.ok(again.context.every((e) => !e.actionable));
+  const evs2: ChatEvent[] = [];
+  const sub2 = s.subscribe(chat.id, (e) => evs2.push(e));
+  await sub2.ready;
+  await writer.sendMessage(chat.id, "small talk");
+  await waitFor(() => evs2.some((e) => textOf(e) === "small talk"));
+  assert.equal(evs2.find((e) => textOf(e) === "small talk")!.actionable, false);
+  await writer.sendMessage(chat.id, "paseo-agent, can you take this?");
+  await waitFor(() => evs2.some((e) => textOf(e) === "paseo-agent, can you take this?"));
+  assert.equal(evs2.find((e) => textOf(e) === "paseo-agent, can you take this?")!.actionable, true, "mention auto-activates");
+  assert.ok(s.leases.get(chat.id)?.activatedAt);
+  await s.close();
+  await writer.close();
+});
+
+test("activation model: opt-in auto-activation on the finish of a prompt sent in this session", async () => {
+  const writer = await open({ allowWrites: true });
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-own-prompt", reason: "own prompt test" });
+  await writer.close();
+  const s = await open({ allowWrites: true, leases: new LeaseBook(null) });
+  await s.borrow(chat.id, "assign work", { contextWindow: 0, autoActivate: { onOwnPromptFinish: true } });
+  const evs: ChatEvent[] = [];
+  const sub = s.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  await s.sendMessage(chat.id, "do the thing");
+  await waitFor(() => evs.some((e) => e.kind === "turn" && e.phase === "completed"));
+  const fin = evs.find((e) => e.kind === "turn" && e.phase === "completed")!;
+  assert.equal(fin.actionable, true, "finish of my own prompt is actionable");
+  assert.equal(s.leases.get(chat.id)?.activationReason, "auto: finish of a prompt I sent");
+  await s.close();
 });
