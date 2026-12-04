@@ -1,0 +1,60 @@
+#!/bin/sh
+# Local-only post-commit hook (not committed). When HEAD is main, push HEAD:main
+# to origin over HTTPS using $PASEO_AI_DEPLOY_KEY via a one-shot credential
+# helper. Never force-pushes. Never prints or persists the token. Always exits 0
+# so a failed or skipped push cannot block the commit.
+branch=$(git symbolic-ref --short HEAD 2>/dev/null) || exit 0
+[ "$branch" = "main" ] || exit 0
+
+git_dir=$(git rev-parse --git-dir)
+log="$git_dir/auto-push.log"
+ts=$(date -Iseconds 2>/dev/null || date)
+full=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+short=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+
+redact() {
+  python3 -c '
+import os, re, sys
+t = os.environ.get("PASEO_AI_DEPLOY_KEY") or ""
+s = sys.stdin.read()
+if t:
+    s = s.replace(t, "[redacted]")
+s = re.sub(r"https://[^/@\s]+:[^/@\s]+@", "https://[redacted]@", s)
+sys.stdout.write(s)
+'
+}
+
+logline() {
+  echo "$ts $*" >> "$log"
+}
+
+if [ -z "${PASEO_AI_DEPLOY_KEY:-}" ]; then
+  echo "auto-push: PASEO_AI_DEPLOY_KEY is not set; skipped push of $short" >&2
+  logline "skip $full missing PASEO_AI_DEPLOY_KEY"
+  exit 0
+fi
+
+out=$(
+  GIT_TERMINAL_PROMPT=0 timeout 20 git \
+    -c credential.helper= \
+    -c credential.helper='!f(){ echo username=x-access-token; echo "password=$PASEO_AI_DEPLOY_KEY"; }; f' \
+    push origin HEAD:main 2>&1
+)
+rc=$?
+safe=$(printf '%s' "$out" | redact)
+safe_one=$(printf '%s' "$safe" | tr '\n' ' ')
+
+if [ "$rc" -eq 0 ]; then
+  logline "ok $full $safe_one"
+  exit 0
+fi
+
+if [ "$rc" -eq 124 ]; then
+  echo "auto-push: push of $short timed out after 20s (commit kept; not force-pushed)" >&2
+  logline "fail $full timeout 20s"
+  exit 0
+fi
+
+echo "auto-push: push of $short failed (exit $rc; commit kept; not force-pushed): $safe" >&2
+logline "fail $full exit=$rc $safe_one"
+exit 0
