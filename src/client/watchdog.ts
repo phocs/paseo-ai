@@ -150,6 +150,17 @@ export class SessionWatchdog {
     return this.wanted;
   }
 
+  /** Wait until a session is open (used when adding a chat mid-reconnect). */
+  async whenOpen(timeoutMs = 30_000): Promise<PaseoSession> {
+    const t0 = this.clock.now();
+    while (this.wanted) {
+      if (this.session?.isOpen) return this.session;
+      if (timeoutMs > 0 && this.clock.now() - t0 > timeoutMs) break;
+      await this.wait(Math.min(100, Math.max(10, timeoutMs ? timeoutMs / 30 : 100)));
+    }
+    throw new Error("watchdog has no open session");
+  }
+
   private resetReady(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;

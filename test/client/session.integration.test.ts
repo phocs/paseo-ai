@@ -337,3 +337,11 @@ test("watchdog reconnect after a socket drop backfills the other-client reply as
   await wd.stop();
   await writer.close();
 });
+
+test("liveness probe ping() succeeds even though the SDK client wrapper has no .ping", async () => {
+  const s = await open();
+  assert.equal(typeof (s.sdk as any).ping, "undefined");
+  const r = await s.ping(5_000);
+  assert.ok(r.rttMs >= 0 && r.rttMs < 5_000);
+  await s.close();
+});

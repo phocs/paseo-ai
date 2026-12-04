@@ -90,8 +90,7 @@ void consume();
 
 async function followChat(chatId: string): Promise<void> {
   if (following.has(chatId)) return;
-  const session = watchdog.current;
-  if (!session) throw new Error("monitor: no session");
+  const session = await watchdog.whenOpen(30_000);
   if (session.allowWrites) die("refusing to run: session is not read-only", 1);
   const { context } = await session.borrow(chatId, reason, { contextWindow });
   const at = new Date().toISOString();

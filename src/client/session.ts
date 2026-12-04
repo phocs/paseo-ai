@@ -311,10 +311,20 @@ export class PaseoSession {
     for (const cb of this.closeListeners) { try { cb(reason); } catch { /* */ } }
   }
 
-  /** RPC liveness probe. Idle chats emit no events, so the watchdog relies on this rather than traffic. */
+  /**
+   * RPC liveness probe. Idle chats emit no events, so the watchdog relies on this rather than traffic.
+   * The official `createPaseoClient` wrapper does not expose DaemonClient.ping(), so we fall back
+   * to a cheap RPC (`hosts.list`) and measure RTT ourselves when `.ping` is missing.
+   */
   async ping(timeoutMs = this.t.request): Promise<{ rttMs: number }> {
-    const r: any = await this.call("request", "ping", () => this.client.ping({ timeoutMs }), timeoutMs);
-    return { rttMs: Number(r?.rttMs ?? 0) };
+    const t0 = Date.now();
+    const c: any = this.client;
+    if (typeof c.ping === "function") {
+      const r: any = await this.call("request", "ping", () => c.ping({ timeoutMs }), timeoutMs);
+      return { rttMs: Number(r?.rttMs ?? (Date.now() - t0)) };
+    }
+    await this.call("request", "liveness (hosts.list)", () => c.hosts.list(), timeoutMs);
+    return { rttMs: Date.now() - t0 };
   }
 
   connectionState(): { status: string; reason?: string } {
