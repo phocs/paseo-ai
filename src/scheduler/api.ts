@@ -1,5 +1,6 @@
 import type { ChatSnapshot, PendingPermission, TimelineCursor, TimelinePage, TimelineRow } from "./types.ts";
 import { TimeoutError, connectWithDeadline, withTimeout } from "./timeouts.ts";
+import { normalizeApiUrl } from "./config.ts";
 export { TimeoutError } from "./timeouts.ts";
 
 export type ChatListUpdate =
@@ -131,7 +132,8 @@ export async function connectSdkApi(opts: ConnectSdkOptions): Promise<PaseoApi> 
     ? { createPaseoClient: opts.clientFactory }
     : await import("@getpaseo/client");
   const client = createPaseoClient({
-    url: opts.url,
+    // Always hand the SDK a WebSocket URL: https://host -> wss://host/ws, http://host -> ws://host/ws.
+    url: normalizeApiUrl(opts.url),
     password: opts.password,
     clientId: "paseo-scheduler",
     connectTimeoutMs,
