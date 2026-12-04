@@ -1,0 +1,67 @@
+# paseo-ai
+
+An efficient, **programmatic, agent-facing client for Paseo Server** (not a human UI). It lets an agent
+(the paseo-agent bot) work with a Paseo daemon the way the Paseo desktop/web/mobile app does: list and
+inspect chats (Paseo "agents"), create agents and workspaces, send prompts, answer permissions/questions,
+and follow live **WebSocket event streams**, all inside an explicit **session**: connect only while working,
+detach when done.
+
+It wraps the official SDK [`@getpaseo/client`](https://www.npmjs.com/package/@getpaseo/client) 0.19.1
+(source: [getpaseo/paseo](https://github.com/getpaseo/paseo), `packages/client`, tag `v0.19.1`) instead of
+reimplementing the wire protocol.
+
+## Principles
+
+- **Session model.** `PaseoSession.open()` → work → `close()`. Idle and max-window timers auto-detach. No
+  background connection exists outside a session.
+- **Strict timeouts, stage-labelled errors.** Every step (dns, tcp, tls, connect/hello, auth, request,
+  subscribe, close) has a budget; failures are `PaseoStageError` with `.stage` and `.retryable`.
+- **All chats are the user's; paseo-agent only borrows.** A chat must be explicitly *borrowed*
+  (`borrow(chatId, reason)`) before its timeline is read, its events are subscribed, or anything is written
+  to it; `release(chatId)` gives it back, and closing a session (or its TTL) releases everything.
+  Listings show every chat as the user's with an *in use by paseo-agent* flag.
+- **Read-only by default.** Write-capable methods exist but refuse unless the session was opened with
+  `allowWrites: true` *and* the target chat is currently borrowed.
+- **Secrets stay secret.** The password is read from the environment, held in a closure, sent only in the
+  hello/handshake, and redacted from every error. It is never logged or committed.
+
+## Layout
+
+```
+src/client/      agent-facing client library (session, config, errors, timeouts, events, guards)
+src/scheduler/   imported paseo-scheduler phase 1: discovery, registry, addressing, poller, router
+bin/scheduler.ts scheduler CLI (session open|close|status, chats, lease borrow|release|list, migrate, inbox)
+scripts/         scheduler supervisor
+test/client/     client unit + integration tests
+test/scheduler/  scheduler tests (fixtures-based; integration needs a throwaway daemon)
+docs/            design notes, API surface, scheduler README
+```
+
+## Configuration
+
+| Env var | Meaning |
+| --- | --- |
+| `PASEO_API_URL` | daemon address: `https://host`, `http://host:6767`, `wss://host/ws` or `host[:port]` |
+| `PASEO_API_PASSWORD` | daemon password (`daemon.auth.password`); **never commit it** |
+
+Env files, `state/` and anything secret are git-ignored.
+
+## Tests
+
+```bash
+npm test                 # unit tests (no network)
+npm run test:client      # client only; integration tests start a throwaway local daemon on 127.0.0.1
+```
+
+Integration tests only ever talk to a throwaway `@getpaseo/server` started on `127.0.0.1` with its own
+`PASEO_HOME` and password, and stop it afterwards. Never point tests at a real server.
+
+## Status
+
+- Imported the scheduler from `paseo-scheduler` commit `c7af162` (session-based live WebSocket
+  subscriptions with hard handshake/RPC timeouts, discovery, registry, addressing, ownership, poller,
+  router). First import was `91a01d9`. Then converted from mine/other ownership to the **lease model**
+  (see `docs/scheduler.md`).
+- Client library: scaffolding (config, errors, timeouts) — session, read API and event subscriptions in
+  progress.
+- Not connected to any real server. No remote configured yet (deploy key pending).

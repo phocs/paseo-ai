@@ -1,0 +1,70 @@
+{
+ "requestId": "fixture",
+ "agentId": "22222222-2222-4222-8222-222222222222",
+ "agent": null,
+ "direction": "after",
+ "projection": "projected",
+ "epoch": "ep1",
+ "reset": false,
+ "staleCursor": false,
+ "gap": false,
+ "window": {
+  "minSeq": 0,
+  "maxSeq": 12,
+  "nextSeq": 13
+ },
+ "startCursor": {
+  "epoch": "ep1",
+  "seq": 8
+ },
+ "endCursor": {
+  "epoch": "ep1",
+  "seq": 12
+ },
+ "hasOlder": true,
+ "hasNewer": false,
+ "error": null,
+ "entries": [
+  {
+   "provider": "pi",
+   "item": {
+    "type": "user_message",
+    "text": "agentbot says hi"
+   },
+   "timestamp": "2026-12-04T00:40:00.000Z",
+   "seqStart": 8,
+   "seqEnd": 9,
+   "sourceSeqRanges": [],
+   "collapsed": []
+  },
+  {
+   "provider": "pi",
+   "item": {
+    "type": "reasoning",
+    "text": "thinking about agentbot"
+   },
+   "timestamp": "2026-12-04T00:40:01.000Z",
+   "seqStart": 10,
+   "seqEnd": 10,
+   "sourceSeqRanges": [],
+   "collapsed": [
+    "reasoning_merge"
+   ]
+  },
+  {
+   "provider": "pi",
+   "item": {
+    "type": "assistant_message",
+    "text": "Status for the stakeholder: audit done. Do you approve the follow-up?"
+   },
+   "timestamp": "2026-12-04T00:40:02.000Z",
+   "seqStart": 11,
+   "seqEnd": 12,
+   "turnId": "t1",
+   "sourceSeqRanges": [],
+   "collapsed": [
+    "assistant_merge"
+   ]
+  }
+ ]
+}

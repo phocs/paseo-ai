@@ -1,0 +1,90 @@
+{
+ "requestId": "fixture",
+ "entries": [
+  {
+   "agent": {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "provider": "pi",
+    "cwd": "/srv/work",
+    "model": "provider-x/provider-x/orchestra",
+    "title": "Auditor",
+    "status": "closed",
+    "createdAt": "2026-12-03T23:14:14.150Z",
+    "updatedAt": "2026-12-04T00:38:02.582Z",
+    "lastUserMessageAt": "2026-12-04T00:19:39.129Z",
+    "archivedAt": null,
+    "requiresAttention": true,
+    "attentionReason": "finished",
+    "attentionTimestamp": "2026-12-04T00:38:02.582Z",
+    "labels": {},
+    "pendingPermissions": [],
+    "capabilities": {},
+    "currentModeId": null,
+    "availableModes": [],
+    "persistence": null
+   },
+   "project": null
+  },
+  {
+   "agent": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "provider": "pi",
+    "cwd": "/srv/work/.paseo/worktrees/3ebo6bj1/manager-iac-audit-checker",
+    "model": "provider-x/provider-x/orchestra",
+    "title": "checker-iac-audit",
+    "status": "closed",
+    "createdAt": "2026-12-04T00:25:23.297Z",
+    "updatedAt": "2026-12-04T00:37:22.243Z",
+    "lastUserMessageAt": null,
+    "archivedAt": null,
+    "requiresAttention": true,
+    "attentionReason": "finished",
+    "attentionTimestamp": "2026-12-04T00:37:21.849Z",
+    "labels": {
+     "role": "checker",
+     "task": "iac-audit",
+     "paseo.parent-server-id": "srv_EXAMPLE0001",
+     "paseo.parent-agent-id": "22222222-2222-4222-8222-222222222222"
+    },
+    "pendingPermissions": [],
+    "capabilities": {},
+    "currentModeId": null,
+    "availableModes": [],
+    "persistence": null
+   },
+   "project": null
+  },
+  {
+   "agent": {
+    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "provider": "pi",
+    "cwd": "/srv/projects/audit",
+    "model": "provider-x/model-a",
+    "title": "audit maker",
+    "status": "closed",
+    "createdAt": "2026-12-03T23:56:19.974Z",
+    "updatedAt": "2026-12-04T00:29:00.825Z",
+    "lastUserMessageAt": null,
+    "archivedAt": null,
+    "requiresAttention": true,
+    "attentionReason": "finished",
+    "attentionTimestamp": "2026-12-04T00:29:00.749Z",
+    "labels": {
+     "paseo.parent-server-id": "srv_EXAMPLE0001",
+     "paseo.parent-agent-id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "pendingPermissions": [],
+    "capabilities": {},
+    "currentModeId": null,
+    "availableModes": [],
+    "persistence": null
+   },
+   "project": null
+  }
+ ],
+ "pageInfo": {
+  "nextCursor": "cursor-2",
+  "prevCursor": null,
+  "hasMore": true
+ }
+}

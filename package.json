@@ -1,0 +1,24 @@
+{
+  "name": "paseo-ai",
+  "version": "0.1.0",
+  "description": "Efficient programmatic, agent-facing client for Paseo Server: chats, agents, workspaces, WebSocket event streams, session-based connect/detach.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": {
+    ".": "./src/client/index.ts",
+    "./scheduler/*": "./src/scheduler/*.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:client": "node --test \"test/client/*.test.ts\"",
+    "test:scheduler": "node --test \"test/scheduler/*.test.ts\"",
+    "scheduler": "node bin/scheduler.ts"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.19.1"
+  },
+  "devDependencies": {
+    "@getpaseo/server": "0.19.1"
+  }
+}

@@ -1,0 +1,172 @@
+// Runs against a THROWAWAY local daemon (127.0.0.1, random port, temp home, fake providers) started
+// by test/client/support. Never a real server.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import net from "node:net";
+import { makeConfig } from "../../src/client/config.ts";
+import { PaseoSession, SessionClosedError } from "../../src/client/session.ts";
+import type { ChatEvent } from "../../src/client/events.ts";
+import { LeaseBook } from "../../src/core/leases.ts";
+import { startThrowawayDaemon, type ThrowawayDaemon } from "./support/throwaway-daemon.ts";
+
+let d: ThrowawayDaemon;
+const logs: string[] = [];
+const open = (o: Partial<Parameters<typeof PaseoSession.open>[0]> = {}) =>
+  PaseoSession.open({ config: makeConfig({ url: d.url, password: d.password }), log: (e) => logs.push(JSON.stringify(e)), ...o });
+
+before(async () => { d = await startThrowawayDaemon(); });
+after(async () => { await d?.stop(); });
+
+const waitFor = async (pred: () => boolean, ms = 5000) => {
+  const t0 = Date.now();
+  while (!pred()) { if (Date.now() - t0 > ms) throw new Error("waitFor timeout"); await new Promise((r) => setTimeout(r, 20)); }
+};
+
+test("connect + auth + read-only listing; close releases and detaches", async () => {
+  const s = await open();
+  assert.equal(s.isOpen, true);
+  assert.deepEqual(await s.listChats(), []);
+  assert.ok(Array.isArray(await s.listWorkspaces()));
+  assert.ok((await s.listProviders()).some((p) => p.available));
+  assert.ok((await s.listHosts()).self?.serverId);
+  await s.close();
+  assert.equal(s.isOpen, false);
+  assert.equal(s.closeReason, "closed");
+  await assert.rejects(s.listChats(), SessionClosedError);
+});
+
+test("wrong password: auth-stage error, not retryable, password never in message or logs", async () => {
+  await assert.rejects(
+    PaseoSession.open({ config: makeConfig({ url: d.url, password: "wrong-pw-xyz" }), log: (e) => logs.push(JSON.stringify(e)) }),
+    (e: any) => e.stage === "auth" && e.retryable === false && !e.message.includes("wrong-pw-xyz"),
+  );
+  assert.ok(!logs.join("\n").includes(d.password) && !logs.join("\n").includes("wrong-pw-xyz"));
+});
+
+test("refused port fails fast with a stage label (tcp via probe), no hang", async () => {
+  const t0 = Date.now();
+  await assert.rejects(PaseoSession.open({ config: makeConfig({ url: "http://127.0.0.1:1", password: "x" }) }), (e: any) => e.stage === "tcp" && !!e.diagnosis);
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test("server that accepts TCP but never answers the upgrade: bounded by the connect timeout", async () => {
+  const silent = net.createServer((sock) => { sock.on("error", () => {}); }).listen(0, "127.0.0.1");
+  await new Promise((r) => silent.once("listening", r));
+  const port = (silent.address() as any).port;
+  const t0 = Date.now();
+  await assert.rejects(
+    PaseoSession.open({ config: makeConfig({ url: `http://127.0.0.1:${port}`, password: "x" }), timeouts: { connect: 800, http: 500 } }),
+    (e: any) => ["connect", "http"].includes(e.stage),
+  );
+  assert.ok(Date.now() - t0 < 4000, `took ${Date.now() - t0}ms`);
+  silent.close();
+});
+
+test("leases gate transcripts, subscriptions and writes; read-only session refuses writes", async () => {
+  const w = await open({ allowWrites: true });
+  const chat = await w.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-agent", reason: "integration test" });
+  assert.equal(chat.owner, "user");
+  assert.equal(chat.inUseByAgent, true);
+  await w.close();
+  assert.equal(w.leases.isBorrowed(chat.id), false, "close releases leases taken in the session");
+
+  const r = await open(); // read-only
+  const listed = await r.listChats();
+  assert.ok(listed.some((c) => c.id === chat.id && c.owner === "user" && !c.inUseByAgent));
+  await assert.rejects(r.timeline(chat.id), (e: any) => e.stage === "write-guard" && e.code === "NOT_BORROWED");
+  assert.throws(() => r.subscribe(chat.id, () => {}), (e: any) => e.code === "NOT_BORROWED");
+  r.borrow(chat.id, "read its transcript");
+  const tl = await r.timeline(chat.id);
+  assert.ok(Array.isArray(tl.events));
+  await assert.rejects(r.sendMessage(chat.id, "hi"), (e: any) => e.code === "READ_ONLY");
+  await r.release(chat.id);
+  await assert.rejects(r.timeline(chat.id), (e: any) => e.code === "NOT_BORROWED");
+  await r.close();
+});
+
+test("event subscription over WebSocket: live timeline + turn events, cursor resume across sessions", async () => {
+  const s = await open({ allowWrites: true });
+  const chat = await s.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-events", reason: "events test" });
+  const evs: ChatEvent[] = [];
+  const sub = s.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  await s.sendMessage(chat.id, "hello there");
+  await waitFor(() => evs.some((e) => e.kind === "turn" && e.phase === "completed"));
+  const texts = evs.filter((e) => e.kind === "timeline").map((e: any) => e.item?.text);
+  assert.ok(texts.includes("hello there"), "user message streamed");
+  assert.ok(evs.some((e) => e.kind === "turn" && e.phase === "started"));
+  const cursorAfterFirst = sub.cursor();
+  assert.ok(cursorAfterFirst && cursorAfterFirst.seq >= 2);
+  // second turn while we are NOT subscribed
+  await sub.close();
+  await s.sendMessage(chat.id, "second turn");
+  await new Promise((r) => setTimeout(r, 300));
+  // resume from the stored cursor: missed rows are replayed, nothing older is repeated
+  const evs2: ChatEvent[] = [];
+  const sub2 = s.subscribe(chat.id, (e) => evs2.push(e), { cursor: cursorAfterFirst });
+  await sub2.ready;
+  const replayed = evs2.filter((e) => e.kind === "timeline") as any[];
+  assert.ok(replayed.length >= 1 && replayed.every((e) => e.replayed && e.seq > cursorAfterFirst!.seq));
+  assert.ok(replayed.some((e) => e.item?.text === "second turn"));
+  await s.close();
+  assert.equal(s.isOpen, false);
+});
+
+test("idle window auto-detaches and releases leases", async () => {
+  const leases = new LeaseBook(null);
+  const s = await open({ idleMs: 300, leases });
+  s.borrow("00000000-0000-4000-8000-000000000001", "idle test");
+  await waitFor(() => !s.isOpen, 3000);
+  assert.equal(s.closeReason, "idle");
+  assert.equal(leases.borrowedIds().size, 0);
+  assert.equal(leases.get("00000000-0000-4000-8000-000000000001")?.releaseCause, "idle");
+});
+
+test("max window auto-detaches even when busy", async () => {
+  const s = await open({ maxMs: 400, idleMs: 0 });
+  const t = setInterval(() => { void s.listChats().catch(() => {}); }, 50);
+  await waitFor(() => !s.isOpen, 3000);
+  clearInterval(t);
+  assert.equal(s.closeReason, "max-window");
+});
+
+test("socket drop: SDK reconnects with backoff, subscription restored, missed rows replayed once", async () => {
+  // TCP proxy we can cut to simulate a dropped WebSocket.
+  const conns = new Set<net.Socket>();
+  const proxy = net.createServer((c) => {
+    const up = net.connect(d.port, "127.0.0.1");
+    conns.add(c); conns.add(up);
+    c.pipe(up); up.pipe(c);
+    const kill = () => { c.destroy(); up.destroy(); conns.delete(c); conns.delete(up); };
+    c.on("error", kill); up.on("error", kill); c.on("close", kill); up.on("close", kill);
+  }).listen(0, "127.0.0.1");
+  await new Promise((r) => proxy.once("listening", r));
+  const pport = (proxy.address() as any).port;
+  const writer = await open({ allowWrites: true }); // direct connection, used to make progress while the proxy is down
+  const chat = await writer.createAgent({ provider: "claude/sonnet", modeId: "bypassPermissions", cwd: process.cwd(), title: "it-reconnect", reason: "reconnect test" });
+  const s = await PaseoSession.open({ config: makeConfig({ url: `http://127.0.0.1:${pport}`, password: d.password }), reconnect: { baseDelayMs: 100, maxDelayMs: 300 } });
+  s.borrow(chat.id, "follow");
+  const evs: ChatEvent[] = [];
+  const sub = s.subscribe(chat.id, (e) => evs.push(e));
+  await sub.ready;
+  // cut the link and refuse new connections briefly
+  proxy.close();
+  for (const c of conns) c.destroy();
+  await writer.sendMessage(chat.id, "while you were away");
+  await new Promise((r) => setTimeout(r, 300));
+  const proxy2 = net.createServer((c) => { const up = net.connect(d.port, "127.0.0.1"); c.pipe(up); up.pipe(c); c.on("error", () => up.destroy()); up.on("error", () => c.destroy()); }).listen(pport, "127.0.0.1");
+  try {
+    await waitFor(() => evs.some((e) => e.kind === "restored"), 8000);
+    await waitFor(() => evs.some((e: any) => e.kind === "timeline" && e.item?.text === "while you were away"), 5000).catch(async (err) => {
+      console.error("DEBUG evs", JSON.stringify(evs.map((e: any) => [e.kind, e.seq, e.itemType])), "cursor", JSON.stringify(sub.cursor()));
+      throw err;
+    });
+    const seqs = evs.filter((e) => e.kind === "timeline").map((e: any) => e.seq);
+    assert.equal(new Set(seqs).size, seqs.length, "no duplicate rows");
+    assert.equal(s.isOpen, true);
+  } finally {
+    await s.close();
+    await writer.close();
+    proxy2.close();
+  }
+});

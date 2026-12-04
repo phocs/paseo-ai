@@ -1,0 +1,63 @@
+{
+ "requestId": "fixture",
+ "entries": [
+  {
+   "agent": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "provider": "pi",
+    "cwd": "/srv/work/.paseo/worktrees/3ebo6bj1/manager-iac-audit-maker",
+    "model": "provider-x/provider-x/orchestra",
+    "title": "maker-iac-audit",
+    "status": "closed",
+    "createdAt": "2026-12-04T00:25:23.297Z",
+    "updatedAt": "2026-12-04T00:28:36.821Z",
+    "lastUserMessageAt": null,
+    "archivedAt": null,
+    "requiresAttention": true,
+    "attentionReason": "finished",
+    "attentionTimestamp": "2026-12-04T00:28:36.618Z",
+    "labels": {
+     "role": "maker",
+     "task": "iac-audit",
+     "paseo.parent-server-id": "srv_EXAMPLE0001",
+     "paseo.parent-agent-id": "22222222-2222-4222-8222-222222222222"
+    },
+    "pendingPermissions": [],
+    "capabilities": {},
+    "currentModeId": null,
+    "availableModes": [],
+    "persistence": null
+   },
+   "project": null
+  },
+  {
+   "agent": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "provider": "pi",
+    "cwd": "/srv/work",
+    "model": "provider-x/model-a",
+    "title": "Maker B",
+    "status": "closed",
+    "createdAt": "2026-12-03T23:18:56.228Z",
+    "updatedAt": "2026-12-04T00:18:00.936Z",
+    "lastUserMessageAt": "2026-12-04T00:16:51.728Z",
+    "archivedAt": null,
+    "requiresAttention": true,
+    "attentionReason": "finished",
+    "attentionTimestamp": "2026-12-04T00:18:00.749Z",
+    "labels": {},
+    "pendingPermissions": [],
+    "capabilities": {},
+    "currentModeId": null,
+    "availableModes": [],
+    "persistence": null
+   },
+   "project": null
+  }
+ ],
+ "pageInfo": {
+  "nextCursor": null,
+  "prevCursor": null,
+  "hasMore": false
+ }
+}

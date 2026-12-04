@@ -1,0 +1,15 @@
+# deps / scratch
+node_modules/
+.tmp/
+*.log
+# runtime state (registry, inbox, status, throwaway daemon homes)
+state/
+# credentials: never committed
+.env
+.env.*
+*.env
+env
+*.pem
+*.key
+id_*
+secrets/
